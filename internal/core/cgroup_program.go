@@ -65,7 +65,7 @@ func (b *CgroupBackend) loadCgroupObjectPrograms() ([]*CiliumEBPF.Program, error
 	}
 	normalSelections := selections
 	normalSlots := slots
-	loadSpec := cgroupLoadSpec(b.runtime)
+	loadSpec := withCgroupNetnsFilter(cgroupLoadSpec(b.runtime), b.netnsCookie)
 	normalMaps := b.runtime.maps
 	loaded, err := loadObjectPrograms(loadSpec, normalMaps, normalSelections)
 	if err != nil && (b.runtime.getpeername4_supported || b.runtime.getpeername6_supported) {
@@ -78,7 +78,7 @@ func (b *CgroupBackend) loadCgroupObjectPrograms() ([]*CiliumEBPF.Program, error
 	if err != nil && b.runtime.coarse_time_supported && coarseTimeUnavailable(err) {
 		b.runtime.rejectSelection("udp_time", "coarse", "object_load", "coarse_object_load_failed", err)
 		b.runtime.coarse_time_supported = false
-		loadSpec = cgroupLoadSpec(b.runtime)
+		loadSpec = withCgroupNetnsFilter(cgroupLoadSpec(b.runtime), b.netnsCookie)
 		loaded, err = loadObjectPrograms(loadSpec, normalMaps, normalSelections)
 	}
 	if err != nil {

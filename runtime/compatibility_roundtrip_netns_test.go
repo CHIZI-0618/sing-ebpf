@@ -4,6 +4,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,9 @@ import (
 	"time"
 
 	core "github.com/CHIZI-0618/sing-ebpf"
+	CiliumEBPF "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/features"
 	"github.com/sagernet/netlink"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
@@ -35,17 +39,34 @@ func compatibilityNamespace(t *testing.T) {
 }
 
 func TestCompatibilityCgroupTCPRoundTrip(t *testing.T) {
-	testCompatibilityCgroupRoundTrip(t, false)
+	testCompatibilityCgroupRoundTrip(t, false, false)
 }
 
 func TestCompatibilityCgroupUDPRoundTrip(t *testing.T) {
-	testCompatibilityCgroupRoundTrip(t, true)
+	testCompatibilityCgroupRoundTrip(t, true, false)
 }
 
-func testCompatibilityCgroupRoundTrip(t *testing.T, udp bool) {
+func TestCgroupNetnsFilterTCPRoundTrip(t *testing.T) {
+	testCompatibilityCgroupRoundTrip(t, false, true)
+}
+
+func TestCgroupNetnsFilterUDPRoundTrip(t *testing.T) {
+	testCompatibilityCgroupRoundTrip(t, true, true)
+}
+
+func testCompatibilityCgroupRoundTrip(t *testing.T, udp, filterNetns bool) {
 	for _, v6 := range []bool{false, true} {
 		t.Run(fmt.Sprint(v6), func(t *testing.T) {
 			compatibilityNamespace(t)
+			if filterNetns {
+				err := features.HaveProgramHelper(CiliumEBPF.CGroupSockAddr, asm.FnGetNetnsCookie)
+				if errors.Is(err, CiliumEBPF.ErrNotSupported) {
+					t.Skip("kernel does not support bpf_get_netns_cookie for cgroup socket-address programs")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			original, err := core.DetectProcessCgroup2Path()
 			if err != nil {
 				t.Fatal(err)
@@ -98,20 +119,52 @@ func testCompatibilityCgroupRoundTrip(t *testing.T, udp bool) {
 				t.Fatal(err)
 			}
 			defer bypass.Close()
-			config := core.CgroupConfig{Path: group, EnableTCP: !udp, EnableUDP: udp, EnableIPv6: v6, Policy: policy, SelfBypass: bypass,
+			config := core.CgroupConfig{Path: group, FilterNetns: filterNetns, EnableTCP: !udp, EnableUDP: udp, EnableIPv6: v6, Policy: policy, SelfBypass: bypass,
 				MapCapacity: core.CgroupMapCapacity{TCPRedirect: 64, UDPRedirect: 64, UDPPeer: 64, UDPFlow: 64, SocketBypass: 16}, UDPTimeout: time.Minute}
 			if v6 {
 				config.RedirectIPv6 = prefix
 			} else {
 				config.RedirectIPv4 = prefix
 			}
-			backend, err := core.PrepareCgroup(config)
+			var backend *core.CgroupBackend
+			if filterNetns {
+				config.NetnsCookie = socketNamespaceCookie(t, listener.(syscall.Conn))
+				// Prepare from a different namespace than the listener. The
+				// supplied listener cookie must still select the original one.
+				worker := startTestNetworkNamespaceWorker(t)
+				worker.run(t, func() error {
+					fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+					if err != nil {
+						return err
+					}
+					defer unix.Close(fd)
+					childCookie, err := unix.GetsockoptUint64(fd, unix.SOL_SOCKET, unix.SO_NETNS_COOKIE)
+					if err != nil {
+						return err
+					}
+					if childCookie == config.NetnsCookie {
+						return fmt.Errorf("worker did not enter a different network namespace")
+					}
+					backend, err = core.PrepareCgroup(config)
+					return err
+				})
+			} else {
+				backend, err = core.PrepareCgroup(config)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer backend.Close()
 			if err = backend.LoadPrograms(uint16(listener.Addr().(*net.TCPAddr).Port)); err != nil {
 				t.Fatal(err)
+			}
+			if filterNetns {
+				checkCgroupNetnsCookie(t, backend)
+				snapshot := backend.RuntimeResources()
+				if snapshot.Error != nil {
+					t.Fatal(snapshot.Error)
+				}
+				t.Cleanup(func() { assertCgroupNetnsResourcesReleased(t, snapshot) })
 			}
 			if err = backend.Attach(); err != nil {
 				t.Fatal(err)
@@ -125,11 +178,20 @@ func testCompatibilityCgroupRoundTrip(t *testing.T, udp bool) {
 					t.Error(err)
 				}
 			}()
+			if filterNetns {
+				// The second namespace shares the exact same cgroup. A connection
+				// succeeds only when the cgroup programs leave its destination alone.
+				testCgroupForeignNamespaceRoundTrip(t, udp, v6)
+			}
 			if udp {
 				for _, connected := range []bool{false, true} {
 					t.Logf("connected=%v", connected)
 					// Stay on the OS thread that owns the test network namespace.
-					testCompatibilityCgroupUDPExchange(t, backend, packet, v6, connected, destination)
+					var onToken func(netip.AddrPort)
+					if filterNetns && !connected {
+						onToken = func(token netip.AddrPort) { testForeignUDPTokenCollision(t, token) }
+					}
+					testCompatibilityCgroupUDPExchange(t, backend, packet, v6, connected, destination, onToken)
 				}
 				return
 			}
@@ -169,7 +231,7 @@ func testCompatibilityCgroupRoundTrip(t *testing.T, udp bool) {
 	}
 }
 
-func testCompatibilityCgroupUDPExchange(t *testing.T, backend *core.CgroupBackend, server *net.UDPConn, v6, connected bool, destination string) {
+func testCompatibilityCgroupUDPExchange(t *testing.T, backend *core.CgroupBackend, server *net.UDPConn, v6, connected bool, destination string, onToken func(netip.AddrPort)) {
 	t.Helper()
 	network := "udp4"
 	if v6 {
@@ -240,6 +302,11 @@ func testCompatibilityCgroupUDPExchange(t *testing.T, backend *core.CgroupBacken
 	}
 	if original.Destination != remote.AddrPort() {
 		t.Fatalf("wrong UDP original destination: %+v", original)
+	}
+	if onToken != nil {
+		// Keep this socket and its redirect-map entry alive while the other
+		// namespace receives a packet with the exact same source tuple.
+		onToken(netip.AddrPortFrom(address.Unmap(), uint16(server.LocalAddr().(*net.UDPAddr).Port)))
 	}
 	if _, _, err = server.WriteMsgUDP(buffer[:n], replyControl, source); err != nil {
 		t.Fatal(err)

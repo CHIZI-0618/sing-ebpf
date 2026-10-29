@@ -133,6 +133,7 @@ type CgroupBackend struct {
 	hostIPv4               []netip.Prefix
 	hostIPv6               []netip.Prefix
 	cgroupPath             string
+	netnsCookie            uint64
 	redirectIPv4           netip.Prefix
 	redirectIPv6           netip.Prefix
 	enableIPv6             bool
@@ -153,6 +154,12 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 	policy := config.Policy
 	var err error
 	if err := validateCgroupMapCapacity(mapCapacity); err != nil {
+		return nil, err
+	}
+	// Resolve this before opening a cgroup, claiming slots, or reclaiming hooks.
+	// An unavailable filter must never silently expand the interception scope.
+	netnsCookie, err := prepareCgroupNetnsFilter(config.FilterNetns, config.NetnsCookie)
+	if err != nil {
 		return nil, err
 	}
 	if redirectIPv4.IsValid() {
@@ -309,6 +316,7 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 		hostIPv4MapFD:       runtimeState.host_ipv4_map_fd,
 		hostIPv6MapFD:       runtimeState.host_ipv6_map_fd,
 		cgroupPath:          cgroupPath,
+		netnsCookie:         netnsCookie,
 		redirectIPv4:        redirectIPv4,
 		redirectIPv6:        redirectIPv6,
 		forceIPv4:           len(policy.localForce.ipv4) > 0,

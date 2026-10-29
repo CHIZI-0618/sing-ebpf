@@ -121,6 +121,11 @@ func CompactSharedPacketRewriteMapCapacity() SharedPacketRewriteMapCapacity {
 
 type CgroupConfig struct {
 	Path           string
+	// FilterNetns limits interception to sockets in the listener namespace.
+	// NetnsCookie may supply the listener cookie; zero uses the caller's current
+	// namespace. False retains the legacy scope.
+	FilterNetns    bool
+	NetnsCookie    uint64
 	EnableTCP      bool
 	EnableUDP      bool
 	EnableIPv6     bool

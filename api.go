@@ -274,7 +274,14 @@ func (b *SelfBypass) Close() error {
 }
 
 type CgroupConfig struct {
-	Path         string
+	Path string
+	// FilterNetns restricts sockets to the selected listener network namespace.
+	// Requires bpf_get_netns_cookie and SO_NETNS_COOKIE (Linux 5.7+ or backport).
+	FilterNetns bool
+	// NetnsCookie can be obtained via SO_NETNS_COOKIE on an actual listener.
+	// Zero selects the calling thread's current namespace via a temporary socket.
+	// Ignored unless FilterNetns is enabled.
+	NetnsCookie  uint64
 	EnableTCP    bool
 	EnableUDP    bool
 	EnableIPv6   bool
@@ -289,6 +296,8 @@ type CgroupConfig struct {
 func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 	return core.PrepareCgroupWithSelfBypass(core.CgroupConfig{
 		Path:         config.Path,
+		FilterNetns:  config.FilterNetns,
+		NetnsCookie:  config.NetnsCookie,
 		EnableTCP:    config.EnableTCP,
 		EnableUDP:    config.EnableUDP,
 		EnableIPv6:   config.EnableIPv6,

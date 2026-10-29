@@ -1,0 +1,130 @@
+//go:build with_ebpf && (linux || android)
+
+package core
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	CiliumEBPF "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
+	"golang.org/x/sys/unix"
+)
+
+func TestPrepareCgroupNetnsFilter(t *testing.T) {
+	probe, read := probeCgroupNetnsCookie, readCgroupNetnsCookie
+	t.Cleanup(func() { probeCgroupNetnsCookie, readCgroupNetnsCookie = probe, read })
+	for _, test := range []struct {
+		name       string
+		enabled    bool
+		probeError error
+		readError  error
+		listener   uint64
+		cookie     uint64
+		wantError  string
+	}{
+		{name: "disabled", probeError: unix.EPERM},
+		{name: "full-width cookie", enabled: true, cookie: 0xfedcba9876543210},
+		{name: "listener cookie", enabled: true, listener: 0x7654321000000001, cookie: 0x7654321000000001, readError: unix.EIO},
+		{name: "old kernel", enabled: true, probeError: CiliumEBPF.ErrNotSupported, wantError: "bpf_get_netns_cookie"},
+		{name: "probe denied", enabled: true, probeError: unix.EPERM, wantError: "bpf_get_netns_cookie"},
+		{name: "socket option unavailable", enabled: true, readError: unix.ENOPROTOOPT, wantError: "SO_NETNS_COOKIE"},
+		{name: "invalid zero cookie", enabled: true, wantError: "zero network namespace cookie"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			probes, reads := 0, 0
+			probeCgroupNetnsCookie = func() error { probes++; return test.probeError }
+			readCgroupNetnsCookie = func() (uint64, error) { reads++; return test.cookie, test.readError }
+			cookie, err := prepareCgroupNetnsFilter(test.enabled, test.listener)
+			if test.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) || cookie != 0 {
+					t.Fatalf("cookie=%x err=%v, want %s", cookie, err, test.wantError)
+				}
+				cause := test.probeError
+				if cause == nil {
+					cause = test.readError
+				}
+				if cause != nil && !errors.Is(err, cause) {
+					t.Fatalf("lost cause: %v", err)
+				}
+			} else if err != nil || cookie != test.cookie {
+				t.Fatalf("cookie=%x err=%v, want %x", cookie, err, test.cookie)
+			}
+			if !test.enabled && (probes != 0 || reads != 0) {
+				t.Fatalf("disabled filter performed probes=%d reads=%d", probes, reads)
+			}
+			if test.enabled && test.probeError != nil && reads != 0 {
+				t.Fatal("read cookie despite failed helper probe")
+			}
+			if test.listener != 0 && reads != 0 {
+				t.Fatal("opened a temporary socket despite a listener cookie")
+			}
+		})
+	}
+}
+
+func TestCgroupNetnsFilterObjectVariants(t *testing.T) {
+	cookie := uint64(0xfedcba9876543210)
+	for name, load := range map[string]func() (*CiliumEBPF.CollectionSpec, error){"normal": loadCgroup, "coarse": loadCgroupCoarse} {
+		t.Run(name, func(t *testing.T) {
+			original, err := load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			filtered, err := withCgroupNetnsFilter(load, cookie)()
+			if err != nil {
+				t.Fatal(err)
+			}
+			unfiltered, err := withCgroupNetnsFilter(load, 0)()
+			if err != nil {
+				t.Fatal(err)
+			}
+			guarded := 0
+			for symbol, program := range filtered.Programs {
+				body := original.Programs[symbol].Instructions
+				if !reflect.DeepEqual(body, unfiltered.Programs[symbol].Instructions) {
+					t.Fatalf("disabled filter changed %s", program.SectionName)
+				}
+				if program.Type != CiliumEBPF.CGroupSockAddr {
+					if !reflect.DeepEqual(body, program.Instructions) {
+						t.Fatalf("changed release program %s", symbol)
+					}
+					continue
+				}
+				guarded++
+				instructions := program.Instructions
+				if !reflect.DeepEqual(body, instructions[7:]) {
+					t.Fatalf("changed body of %s", symbol)
+				}
+				if instructions[1].Constant != int64(asm.FnGetNetnsCookie) || instructions[2].Constant != int64(cookie) {
+					t.Fatalf("missing full-width socket netns check in %s", symbol)
+				}
+				// Resolve the guard label in each byte order, including the
+				// two-slot 64-bit immediate. The original ELF offsets stay valid.
+				for _, order := range []binary.ByteOrder{binary.LittleEndian, binary.BigEndian} {
+					var data bytes.Buffer
+					if err = instructions.Marshal(&data, order); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if guarded != 15 {
+				t.Fatalf("guarded %d variants, want all 15 socket-address programs", guarded)
+			}
+		})
+	}
+}
+
+func TestCgroupNetnsFilterFailurePrecedesCgroupMutation(t *testing.T) {
+	probe := probeCgroupNetnsCookie
+	t.Cleanup(func() { probeCgroupNetnsCookie = probe })
+	probeCgroupNetnsCookie = func() error { return unix.EPERM }
+	backend, err := PrepareCgroup(CgroupConfig{Path: "/does-not-exist", FilterNetns: true, MapCapacity: DefaultCgroupMapCapacity()})
+	if backend != nil || !errors.Is(err, unix.EPERM) || !strings.Contains(err.Error(), "bpf_get_netns_cookie") {
+		t.Fatalf("backend=%v err=%v; expected filter failure before touching the cgroup", backend, err)
+	}
+}
