@@ -94,8 +94,18 @@ func testCgroupForeignNamespaceRoundTrip(t *testing.T, udp, v6 bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker := startTestNetworkNamespaceWorker(t)
-	worker.run(t, func() error {
+	// Exercise real inter-namespace traffic instead of routing a global IPv6
+	// address through loopback, which some kernels can drop intermittently.
+	clientNS := startTestNetworkNamespaceWorker(t)
+	serverNS := startTestNetworkNamespaceWorker(t)
+	clientAddress, serverAddress, network, family := "203.0.113.10/24", "203.0.113.11/24", "4", unix.AF_INET
+	if v6 {
+		clientAddress, serverAddress, network, family = "2001:db8:2::10/64", "2001:db8:2::11/64", "6", unix.AF_INET6
+	}
+	clientIP := netip.MustParsePrefix(clientAddress).Addr()
+	serverIP := netip.MustParsePrefix(serverAddress).Addr()
+	var clientMAC, serverMAC net.HardwareAddr
+	clientNS.run(t, func() error {
 		childCgroup, err := os.ReadFile("/proc/thread-self/cgroup")
 		if err != nil {
 			return err
@@ -103,39 +113,88 @@ func testCgroupForeignNamespaceRoundTrip(t *testing.T, udp, v6 bool) {
 		if string(childCgroup) != string(parentCgroup) {
 			return fmt.Errorf("foreign namespace cgroup %q differs from parent %q", childCgroup, parentCgroup)
 		}
-		lo, err := netlink.LinkByName("lo")
+		pair := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "sbns-client"}, PeerName: "sbns-server"}
+		if err = netlink.LinkAdd(pair); err != nil {
+			return err
+		}
+		client, err := netlink.LinkByName("sbns-client")
 		if err != nil {
 			return err
 		}
-		if err = netlink.LinkSetUp(lo); err != nil {
+		peer, err := netlink.LinkByName("sbns-server")
+		if err != nil {
 			return err
 		}
-		address, network := "203.0.113.11/32", "4"
-		if v6 {
-			address, network = "2001:db8:2::11/128", "6"
+		clientMAC = append(net.HardwareAddr(nil), client.Attrs().HardwareAddr...)
+		serverMAC = append(net.HardwareAddr(nil), peer.Attrs().HardwareAddr...)
+		if err = netlink.LinkSetNsFd(peer, int(serverNS.namespace.Fd())); err != nil {
+			return err
 		}
-		local, err := netlink.ParseAddr(address)
+		if err = netlink.LinkSetUp(client); err != nil {
+			return err
+		}
+		local, err := netlink.ParseAddr(clientAddress)
 		if err != nil {
 			return err
 		}
 		local.Flags |= unix.IFA_F_NODAD
-		if err = netlink.AddrAdd(lo, local); err != nil {
+		if err = netlink.AddrAdd(client, local); err != nil {
 			return err
 		}
-		destination := netip.MustParsePrefix(address).Addr()
-		if udp {
-			return exchangeForeignUDP(destination, network)
+		return netlink.NeighSet(&netlink.Neigh{LinkIndex: client.Attrs().Index, Family: family, IP: net.IP(serverIP.AsSlice()), HardwareAddr: serverMAC, State: netlink.NUD_PERMANENT})
+	})
+	var listener *net.TCPListener
+	var server *net.UDPConn
+	serverNS.run(t, func() error {
+		cgroup, err := os.ReadFile("/proc/thread-self/cgroup")
+		if err != nil {
+			return err
 		}
-		return exchangeForeignTCP(destination, network)
+		if string(cgroup) != string(parentCgroup) {
+			return fmt.Errorf("server namespace cgroup %q differs from parent %q", cgroup, parentCgroup)
+		}
+		peer, err := netlink.LinkByName("sbns-server")
+		if err != nil {
+			return err
+		}
+		if err = netlink.LinkSetUp(peer); err != nil {
+			return err
+		}
+		address, err := netlink.ParseAddr(serverAddress)
+		if err != nil {
+			return err
+		}
+		address.Flags |= unix.IFA_F_NODAD
+		if err = netlink.AddrAdd(peer, address); err != nil {
+			return err
+		}
+		if err = netlink.NeighSet(&netlink.Neigh{LinkIndex: peer.Attrs().Index, Family: family, IP: net.IP(clientIP.AsSlice()), HardwareAddr: clientMAC, State: netlink.NUD_PERMANENT}); err != nil {
+			return err
+		}
+		if udp {
+			server, err = net.ListenUDP("udp"+network, net.UDPAddrFromAddrPort(netip.AddrPortFrom(serverIP, 0)))
+		} else {
+			listener, err = net.ListenTCP("tcp"+network, net.TCPAddrFromAddrPort(netip.AddrPortFrom(serverIP, 0)))
+		}
+		return err
+	})
+	t.Cleanup(func() {
+		if listener != nil {
+			_ = listener.Close()
+		}
+		if server != nil {
+			_ = server.Close()
+		}
+	})
+	clientNS.run(t, func() error {
+		if udp {
+			return exchangeForeignUDP(server, network)
+		}
+		return exchangeForeignTCP(listener, network)
 	})
 }
 
-func exchangeForeignTCP(address netip.Addr, network string) error {
-	listener, err := net.ListenTCP("tcp"+network, net.TCPAddrFromAddrPort(netip.AddrPortFrom(address, 0)))
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
+func exchangeForeignTCP(listener *net.TCPListener, network string) error {
 	_ = listener.SetDeadline(time.Now().Add(3 * time.Second))
 	// DialTCP creates the socket on this locked namespace worker's thread.
 	client, err := net.DialTCP("tcp"+network, nil, listener.Addr().(*net.TCPAddr))
@@ -165,16 +224,12 @@ func exchangeForeignTCP(address netip.Addr, network string) error {
 	return nil
 }
 
-func exchangeForeignUDP(address netip.Addr, network string) error {
-	server, err := net.ListenUDP("udp"+network, net.UDPAddrFromAddrPort(netip.AddrPortFrom(address, 0)))
-	if err != nil {
-		return err
-	}
-	defer server.Close()
+func exchangeForeignUDP(server *net.UDPConn, network string) error {
 	_ = server.SetDeadline(time.Now().Add(3 * time.Second))
 	destination := server.LocalAddr().(*net.UDPAddr)
 	for _, connected := range []bool{false, true} {
 		var client *net.UDPConn
+		var err error
 		if connected {
 			client, err = net.DialUDP("udp"+network, nil, destination)
 		} else {
