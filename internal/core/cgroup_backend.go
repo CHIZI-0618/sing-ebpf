@@ -61,6 +61,7 @@ type cgroupRuntime struct {
 	cgroupFile   *os.File
 	slot         *InstanceSlot
 	maps         map[string]*CiliumEBPF.Map
+	mapMetadata  map[string]mapMetadata
 	programs     []*CiliumEBPF.Program
 	links        [cgroupProgramCount]link.Link
 	attached     [cgroupProgramCount]bool

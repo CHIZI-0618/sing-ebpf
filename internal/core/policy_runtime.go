@@ -146,8 +146,8 @@ func populateCompiledPolicyMaps(targets policyMapTargets, policy CompiledPolicy)
 }
 
 func addForceMapOverrides(overrides map[string]mapSpecOverride, objectPrefix, kernelPrefix string, prefixes dualStackCIDRPrefixes) {
-	overrides[objectPrefix+"_force4"] = mapSpecOverride{name: kernelPrefix + "4", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(prefixes.ipv4)), 1), flags: bpfFlagNoPrealloc}
-	overrides[objectPrefix+"_force6"] = mapSpecOverride{name: kernelPrefix + "6", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(prefixes.ipv6)), 1), flags: bpfFlagNoPrealloc}
+	overrides[objectPrefix+"_force4"] = configuredPolicyMap(mapSpecOverride{name: kernelPrefix + "4", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(prefixes.ipv4)), 1), flags: bpfFlagNoPrealloc})
+	overrides[objectPrefix+"_force6"] = configuredPolicyMap(mapSpecOverride{name: kernelPrefix + "6", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(prefixes.ipv6)), 1), flags: bpfFlagNoPrealloc})
 }
 
 type dualStackCIDRPrefixes struct {

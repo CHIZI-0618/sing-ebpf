@@ -36,6 +36,10 @@ type MapOccupancy struct {
 type MapCategory string
 
 const (
+	// MapCategoryUnknown identifies maps whose owner did not publish semantic
+	// metadata. Unknown maps are still reported, but their capacity is never
+	// interpreted as runtime pressure.
+	MapCategoryUnknown MapCategory = "unknown"
 	// MapCategoryRuntime identifies maps that hold live runtime state.
 	MapCategoryRuntime MapCategory = "runtime"
 	// MapCategoryConfiguredPolicy identifies maps whose capacity is derived
@@ -43,14 +47,23 @@ const (
 	MapCategoryConfiguredPolicy MapCategory = "configured_policy"
 )
 
-// mapMetadata is the library-owned semantic metadata for a kernel map. The
-// kernel exposes only its name and layout through map info; keeping the
-// classification here prevents consumers from duplicating sing-ebpf's map
-// naming scheme.
+// mapMetadata is attached by the resource owner when a map is created. Kernel
+// names are diagnostic labels only and are deliberately not classification
+// keys: names may be shortened or changed without altering health semantics.
 type mapMetadata struct {
 	category          MapCategory
 	evictionMode      string
 	admissionCritical bool
+}
+
+func (m mapMetadata) normalized() mapMetadata {
+	if m.category == "" {
+		m.category = MapCategoryUnknown
+	}
+	if m.evictionMode == "" {
+		m.evictionMode = mapEvictionNone
+	}
+	return m
 }
 
 const (
@@ -58,12 +71,10 @@ const (
 	mapEvictionLRUSafeCache = "lru_safe_cache"
 )
 
-// mapMetadataRegistry is the single semantic source for maps owned by
-// sing-ebpf. Native objects and loader overrides still own their ABI and
-// capacities; this registry only describes how a map is interpreted by
-// diagnostics and maintenance. Keeping policy, core state and disposable
-// caches together prevents each backend from growing another name switch.
-var mapMetadataRegistry = map[string]mapMetadata{
+// legacyMapMetadataRegistry classifies maps found by the host-wide enumerator.
+// Instance diagnostics instead carry loader-owned metadata in RuntimeResources;
+// this table cannot affect their health result.
+var legacyMapMetadataRegistry = map[string]mapMetadata{
 	// Compiled policy maps are sized from the active policy and are not runtime
 	// pressure evidence.
 	"sb_cg_force4":    {category: MapCategoryConfiguredPolicy},
@@ -118,10 +129,13 @@ var mapMetadataRegistry = map[string]mapMetadata{
 	"sb_sh_token":     {category: MapCategoryRuntime, admissionCritical: true},
 }
 
-func metadataForMapName(name string) mapMetadata {
-	metadata, ok := mapMetadataRegistry[name]
+// legacyMetadataForMapName is used only by the host-wide best-effort
+// InspectMapOccupancy enumerator, which has no resource owner to supply
+// metadata. Instance diagnostics use RuntimeResources and never call it.
+func legacyMetadataForMapName(name string) mapMetadata {
+	metadata, ok := legacyMapMetadataRegistry[name]
 	if !ok {
-		metadata = mapMetadata{category: MapCategoryRuntime}
+		metadata = mapMetadata{category: MapCategoryUnknown}
 	}
 	if metadata.evictionMode == "" {
 		metadata.evictionMode = mapEvictionNone
@@ -161,7 +175,7 @@ func InspectMapOccupancy() MapOccupancyReport {
 			_ = m.Close()
 			continue
 		}
-		report.Maps = append(report.Maps, inspectMapOccupancy(m, id, info))
+		report.Maps = append(report.Maps, inspectMapOccupancy(m, id, info, legacyMetadataForMapName(info.Name)))
 		_ = m.Close()
 	}
 	sort.Slice(report.Maps, func(i, j int) bool { return report.Maps[i].Name < report.Maps[j].Name })
@@ -171,8 +185,8 @@ func InspectMapOccupancy() MapOccupancyReport {
 	return report
 }
 
-func inspectMapOccupancy(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *CiliumEBPF.MapInfo) MapOccupancy {
-	metadata := metadataForMapName(info.Name)
+func inspectMapOccupancy(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *CiliumEBPF.MapInfo, metadata mapMetadata) MapOccupancy {
+	metadata = metadata.normalized()
 	item := MapOccupancy{ID: id, Name: info.Name, Category: metadata.category, Type: info.Type.String(),
 		MaxEntries: info.MaxEntries, KeySize: info.KeySize, ValueSize: info.ValueSize, Flags: info.Flags,
 		OccupancyMode: "not_applicable", EvictionMode: metadata.evictionMode, AdmissionCritical: metadata.admissionCritical}
@@ -187,7 +201,7 @@ func inspectMapOccupancy(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *CiliumEBP
 	if err != nil {
 		item.Error = err.Error()
 	}
-	item.Pressure = mapPressure(item.Category, item.Entries, item.MaxEntries, item.Error != "")
+	item.Pressure = mapPressure(metadata, item.Entries, item.MaxEntries, item.Error != "")
 	return item
 }
 
@@ -196,7 +210,7 @@ func mapOccupancyStatus(maps []MapOccupancy) string {
 	for _, item := range maps {
 		if item.Pressure == "degraded" || item.Pressure == "recovery_failed" {
 			return "degraded"
-		} else if item.Pressure == "unavailable" {
+		} else if item.Pressure == "unavailable" || item.Pressure == "unknown" {
 			if status == "pass" {
 				status = "unknown"
 			}
@@ -207,12 +221,18 @@ func mapOccupancyStatus(maps []MapOccupancy) string {
 	return status
 }
 
-func mapPressure(category MapCategory, entries, maxEntries uint32, failed bool) string {
+func mapPressure(metadata mapMetadata, entries, maxEntries uint32, failed bool) string {
 	if failed {
-		return "recovery_failed"
+		return "unavailable"
 	}
-	if category == MapCategoryConfiguredPolicy {
+	if metadata.category == MapCategoryUnknown {
+		return "unknown"
+	}
+	if metadata.category == MapCategoryConfiguredPolicy {
 		return "configured"
+	}
+	if metadata.evictionMode == mapEvictionLRUSafeCache {
+		return "managed"
 	}
 	if maxEntries == 0 {
 		return "unknown"

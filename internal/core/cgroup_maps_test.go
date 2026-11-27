@@ -75,6 +75,7 @@ func TestCgroupUDPMapConfigurationKeepsFlowCacheWithoutSocketRelease(t *testing.
 }
 
 func TestMapPressureLevels(t *testing.T) {
+	metadata := mapMetadata{category: MapCategoryRuntime, admissionCritical: true}
 	for _, testCase := range []struct {
 		entries, capacity uint32
 		failed            bool
@@ -83,39 +84,38 @@ func TestMapPressureLevels(t *testing.T) {
 		{10, 100, false, "healthy"},
 		{85, 100, false, "warning"},
 		{95, 100, false, "degraded"},
-		{0, 100, true, "recovery_failed"},
+		{0, 100, true, "unavailable"},
 	} {
-		category := metadataForMapName("sb_tc_assign").category
-		if got := mapPressure(category, testCase.entries, testCase.capacity, testCase.failed); got != testCase.want {
-			t.Fatalf("mapPressure(%q, %d/%d, %v)=%q, want %q", category, testCase.entries, testCase.capacity, testCase.failed, got, testCase.want)
+		if got := mapPressure(metadata, testCase.entries, testCase.capacity, testCase.failed); got != testCase.want {
+			t.Fatalf("mapPressure(%+v, %d/%d, %v)=%q, want %q", metadata, testCase.entries, testCase.capacity, testCase.failed, got, testCase.want)
 		}
 	}
 }
 
 func TestConfiguredPolicyMapPressureIsNeutral(t *testing.T) {
-	for _, name := range []string{"sb_tc_insmac", "sb_tc_sport", "sb_cg_uid", "sb_sh_port"} {
-		category := metadataForMapName(name).category
-		if got := mapPressure(category, 10, 10, false); got != "configured" {
-			t.Fatalf("mapPressure(%q)=%q, want configured", name, got)
-		}
+	metadata := mapMetadata{category: MapCategoryConfiguredPolicy}
+	if got := mapPressure(metadata, 10, 10, false); got != "configured" {
+		t.Fatalf("configured map pressure = %q, want configured", got)
 	}
-	if got := mapPressure(metadataForMapName("sb_tc_insmac").category, 0, 10, true); got != "recovery_failed" {
-		t.Fatalf("failed configured map pressure = %q, want recovery_failed", got)
+	if got := mapPressure(metadata, 0, 10, true); got != "unavailable" {
+		t.Fatalf("failed configured map pressure = %q, want unavailable", got)
 	}
-	if got := mapPressure(metadataForMapName("sb_tc_lbypass4").category, 95, 100, false); got != "degraded" {
-		t.Fatalf("fixed-capacity policy map pressure = %q, want degraded", got)
+	if got := mapPressure(metadata, 95, 100, false); got != "configured" {
+		t.Fatalf("fixed-capacity policy map pressure = %q, want configured", got)
 	}
 }
 
-func TestMapMetadataClassifiesConfiguredPolicyMaps(t *testing.T) {
-	if got := metadataForMapName("sb_cg_byp_port").category; got != MapCategoryConfiguredPolicy {
-		t.Fatalf("cgroup bypass-port map category = %q, want %q", got, MapCategoryConfiguredPolicy)
+func TestMapMetadataIsBoundToLoaderResource(t *testing.T) {
+	overrides := map[string]mapSpecOverride{
+		"policy": configuredPolicyMap(mapSpecOverride{name: "renamed_policy"}),
+		"state":  criticalRuntimeMap(mapSpecOverride{name: "renamed_state"}),
+		"cache":  runtimeCacheMap(mapSpecOverride{name: "renamed_cache"}),
 	}
-	if got := metadataForMapName("sb_tc_uid").category; got != MapCategoryConfiguredPolicy {
-		t.Fatalf("configured policy map category = %q, want %q", got, MapCategoryConfiguredPolicy)
-	}
-	if got := metadataForMapName("sb_tc_assign").category; got != MapCategoryRuntime {
-		t.Fatalf("runtime map category = %q, want %q", got, MapCategoryRuntime)
+	metadata := mapMetadataFromOverrides(overrides)
+	if metadata["policy"].category != MapCategoryConfiguredPolicy ||
+		metadata["state"].category != MapCategoryRuntime || !metadata["state"].admissionCritical ||
+		metadata["cache"].evictionMode != mapEvictionLRUSafeCache {
+		t.Fatalf("loader-owned metadata = %+v", metadata)
 	}
 }
 
@@ -162,23 +162,23 @@ func TestMapOccupancyStatusIgnoresNonApplicableMaps(t *testing.T) {
 }
 
 func TestMapMetadataDistinguishesAssignmentOwnership(t *testing.T) {
-	assignment := metadataForMapName("sb_tc_assign")
+	assignment := criticalRuntimeMap(mapSpecOverride{}).metadata
 	if assignment.category != MapCategoryRuntime || assignment.evictionMode != mapEvictionNone || !assignment.admissionCritical {
 		t.Fatalf("assignment metadata = %+v, want retained admission-critical runtime state", assignment)
 	}
-	cache := metadataForMapName("sb_tc_rfrag")
+	cache := runtimeCacheMap(mapSpecOverride{}).metadata
 	if cache.evictionMode != mapEvictionLRUSafeCache || cache.admissionCritical {
 		t.Fatalf("auxiliary metadata = %+v, want safe LRU cache", cache)
 	}
-	self := metadataForMapName("sb_self_sockets")
+	self := criticalRuntimeMap(mapSpecOverride{}).metadata
 	if self.evictionMode != mapEvictionNone || !self.admissionCritical {
 		t.Fatalf("self-bypass metadata = %+v, want non-evicting admission-critical state", self)
 	}
-	cgroupBypass := metadataForMapName("sb_cg_sock_byp")
+	cgroupBypass := criticalRuntimeMap(mapSpecOverride{}).metadata
 	if cgroupBypass.evictionMode != mapEvictionNone || !cgroupBypass.admissionCritical {
 		t.Fatalf("cgroup bypass metadata = %+v, want non-evicting admission-critical state", cgroupBypass)
 	}
-	policy := metadataForMapName("sb_tc_uid")
+	policy := configuredPolicyMap(mapSpecOverride{}).metadata
 	if policy.category != MapCategoryConfiguredPolicy || policy.evictionMode != mapEvictionNone {
 		t.Fatalf("policy metadata = %+v, want configured non-evicting policy", policy)
 	}

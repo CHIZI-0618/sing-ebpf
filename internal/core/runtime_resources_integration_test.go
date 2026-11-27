@@ -25,9 +25,11 @@ func TestRuntimeInspectionUsesOwnerIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var resources RuntimeResources
-	resources.add(nil, map[string]*CiliumEBPF.Map{"owned": owned})
+	resources.add(nil, map[string]*CiliumEBPF.Map{"owned": owned}, map[string]mapMetadata{
+		"owned": {category: MapCategoryRuntime, admissionCritical: true},
+	})
 	state := InspectRuntimeResources(resources, resources)
-	if len(state.MapOccupancy.Maps) != 1 || state.MapOccupancy.Maps[0].Entries != 1 || state.MapOccupancy.Maps[0].ID != resources.Maps[0] {
+	if len(state.MapOccupancy.Maps) != 1 || state.MapOccupancy.Maps[0].Entries != 1 || state.MapOccupancy.Maps[0].ID != resources.Maps[0].ID {
 		t.Fatalf("duplicate or foreign resource included: %+v", state)
 	}
 	if err := owned.Close(); err != nil {

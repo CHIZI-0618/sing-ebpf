@@ -145,8 +145,9 @@ type tcControl struct {
 }
 
 type tcRuntime struct {
-	maps     map[string]*CiliumEBPF.Map
-	programs []*CiliumEBPF.Program
+	maps        map[string]*CiliumEBPF.Map
+	mapMetadata map[string]mapMetadata
+	programs    []*CiliumEBPF.Program
 }
 
 // close releases the native TC object owned by this runtime. An externally
@@ -258,6 +259,14 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	}
 	addForceMapOverrides(mapOverrides, "tc_local", "sb_tc_lforce", policy.localForce)
 	addForceMapOverrides(mapOverrides, "tc_shared", "sb_tc_sforce", policy.sharedForce)
+	setMapMetadata(mapOverrides, mapMetadata{category: MapCategoryConfiguredPolicy},
+		"tc_uid_policy", "tc_local_bypass_ipv4", "tc_local_bypass_ipv6",
+		"tc_shared_bypass_ipv4", "tc_shared_bypass_ipv6", "tc_include_source_ipv4",
+		"tc_include_source_ipv6", "tc_exclude_source_ipv4", "tc_exclude_source_ipv6",
+		"tc_include_source_mac", "tc_exclude_source_mac", "tc_host_ipv4", "tc_host_ipv6",
+		"tc_local_bypass_port", "tc_shared_bypass_port")
+	setMapMetadata(mapOverrides, mapMetadata{category: MapCategoryRuntime, admissionCritical: true},
+		"tc_assignment", "tc_assignment_claim")
 	if config.EnableLocal {
 		selfMapCapacity := uint32(selfBypassSocketCapacity)
 		if config.SelfBypassMap != nil {
@@ -268,17 +277,21 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		mapOverrides["tc_self_sockets"] = mapSpecOverride{
 			name: "sb_self_sockets", mapType: CiliumEBPF.Hash, maxEntries: selfMapCapacity, flags: bpfFlagNoPrealloc,
 		}
+		setMapMetadata(mapOverrides, mapMetadata{category: MapCategoryRuntime, admissionCritical: true}, "tc_self_sockets")
 		if config.SelfBypassStorage != nil {
 			mapOverrides["tc_self_storage"] = mapSpecOverride{
 				name: "sb_self_store", mapType: CiliumEBPF.SkStorage,
 				flags: bpfFlagNoPrealloc, keySize: 4, valueSize: 4,
 				keyType: selfBypassStorageKeyType(), valueType: selfBypassStorageValueType(),
 			}
+			setMapMetadata(mapOverrides, mapMetadata{category: MapCategoryRuntime}, "tc_self_storage")
 		}
 	}
 	legacyTCP := forceLegacyTCP || !config.EnableTCP
 	mapOverrides["tc_return"] = mapSpecOverride{name: "sb_tc_return", mapType: CiliumEBPF.Hash, maxEntries: config.AssignmentCapacity}
 	mapOverrides["tc_return_frag"] = mapSpecOverride{name: "sb_tc_rfrag", mapType: CiliumEBPF.LRUHash, maxEntries: min(config.AssignmentCapacity, 1024)}
+	setMapMetadata(mapOverrides, mapMetadata{category: MapCategoryRuntime, admissionCritical: true}, "tc_return")
+	setMapMetadata(mapOverrides, mapMetadata{category: MapCategoryRuntime, evictionMode: mapEvictionLRUSafeCache}, "tc_return_frag")
 	useStorage := config.EnableLocal && config.SelfBypassStorage != nil
 	storageAttempted := useStorage
 	maps, loadedPrograms, err := loadTCResources(config, mapOverrides, legacyTCP, useStorage)
@@ -334,7 +347,7 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		controlValue.Flags |= tcFlagSharedBypassIPv6
 	}
 	backend := &TCBackend{
-		runtime:        &tcRuntime{maps: maps, programs: loadedPrograms},
+		runtime:        &tcRuntime{maps: maps, mapMetadata: mapMetadataFromOverrides(mapOverrides), programs: loadedPrograms},
 		tcpListenerMap: config.EnableTCP && !legacyTCP,
 		control:        controlValue,
 		controlMapFD:   maps["tc_control"].FD(),

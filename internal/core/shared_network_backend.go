@@ -24,6 +24,7 @@ const (
 
 type sharedPacketRewriteRuntime struct {
 	maps                        map[string]*CiliumEBPF.Map
+	mapMetadata                 map[string]mapMetadata
 	programs                    []*CiliumEBPF.Program
 	control_map_fd              int
 	flow_by_original_map_fd     int
@@ -274,10 +275,19 @@ func prepareSharedNetworkRuntime(
 		"shared_scratch":             {name: "sb_sh_scratch", mapType: CiliumEBPF.PerCPUArray, maxEntries: 1},
 	}
 	addForceMapOverrides(overrides, "shared", "sb_sh_force", force)
+	setMapMetadata(overrides, mapMetadata{category: MapCategoryConfiguredPolicy},
+		"shared_host_ipv4", "shared_host_ipv6", "shared_include_source_ipv4", "shared_include_source_ipv6",
+		"shared_exclude_source_ipv4", "shared_exclude_source_ipv6", "shared_include_source_mac",
+		"shared_exclude_source_mac", "shared_bypass_port")
+	setMapMetadata(overrides, mapMetadata{category: MapCategoryRuntime, admissionCritical: true},
+		"shared_flow_by_original", "shared_flow_by_token")
+	setMapMetadata(overrides, mapMetadata{category: MapCategoryRuntime, evictionMode: mapEvictionLRUSafeCache},
+		"shared_bypass_flow")
 	runtimeState.maps, err = loadObjectMaps(loadSharedNetwork, overrides)
 	if err != nil {
 		return err
 	}
+	runtimeState.mapMetadata = mapMetadataFromOverrides(overrides)
 	if bypassIPv4Map == nil {
 		if err := createSharedBypassMap(runtimeState, "shared_bypass_ipv4", "sb_sh_bypass4"); err != nil {
 			return err
@@ -339,6 +349,10 @@ func createSharedBypassMap(runtimeState *sharedPacketRewriteRuntime, objectName 
 		return err
 	}
 	runtimeState.maps[objectName] = maps[objectName]
+	if runtimeState.mapMetadata == nil {
+		runtimeState.mapMetadata = make(map[string]mapMetadata)
+	}
+	runtimeState.mapMetadata[objectName] = mapMetadata{category: MapCategoryConfiguredPolicy}
 	return nil
 }
 

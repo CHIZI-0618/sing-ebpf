@@ -253,6 +253,44 @@ type mapSpecOverride struct {
 	valueSize  uint32
 	keyType    btf.Type
 	valueType  btf.Type
+	metadata   mapMetadata
+}
+
+func configuredPolicyMap(override mapSpecOverride) mapSpecOverride {
+	override.metadata.category = MapCategoryConfiguredPolicy
+	override.metadata.evictionMode = mapEvictionNone
+	return override
+}
+
+func criticalRuntimeMap(override mapSpecOverride) mapSpecOverride {
+	override.metadata.category = MapCategoryRuntime
+	override.metadata.evictionMode = mapEvictionNone
+	override.metadata.admissionCritical = true
+	return override
+}
+
+func runtimeCacheMap(override mapSpecOverride) mapSpecOverride {
+	override.metadata.category = MapCategoryRuntime
+	override.metadata.evictionMode = mapEvictionLRUSafeCache
+	return override
+}
+
+func mapMetadataFromOverrides(overrides map[string]mapSpecOverride) map[string]mapMetadata {
+	metadata := make(map[string]mapMetadata, len(overrides))
+	for name, override := range overrides {
+		metadata[name] = override.metadata.normalized()
+	}
+	return metadata
+}
+
+func setMapMetadata(overrides map[string]mapSpecOverride, metadata mapMetadata, names ...string) {
+	for _, name := range names {
+		override, loaded := overrides[name]
+		if loaded {
+			override.metadata = metadata
+			overrides[name] = override
+		}
+	}
 }
 
 func validateKernelObjectName(name string) error {

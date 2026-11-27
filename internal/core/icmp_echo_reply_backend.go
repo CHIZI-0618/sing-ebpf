@@ -72,7 +72,7 @@ type icmpEchoReplyControl struct {
 // maps are kept even though this object has no config-shaped sizing to do,
 // because loadObjectMaps drops any map not named in its overrides — the
 // overrides here exist to rename and place them, not to resize them.
-func loadICMPEchoReplyResources(policy CompiledPolicy) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+func loadICMPEchoReplyResources(policy CompiledPolicy) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, map[string]mapMetadata, error) {
 	mapOverrides := map[string]mapSpecOverride{
 		"icmp_echo_reply_control": {name: "sb_icmp_ctl", mapType: CiliumEBPF.Array, maxEntries: 1},
 		"icmp_echo_reply_stats":   {name: "sb_icmp_stat", mapType: CiliumEBPF.PerCPUArray, maxEntries: icmpEchoReplyStatCount},
@@ -81,7 +81,7 @@ func loadICMPEchoReplyResources(policy CompiledPolicy) (map[string]*CiliumEBPF.M
 	addForceMapOverrides(mapOverrides, "icmp_shared", "sb_icmp_sforce", policy.sharedForce)
 	maps, err := loadObjectMaps(loadICMPEchoReply, mapOverrides)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	selections := []programSelection{
 		{section: "classifier/icmp_echo_reply_local_reply_ethernet", kernelProgramName: kernelProgramNameICMPLocalEthernet},
@@ -91,9 +91,9 @@ func loadICMPEchoReplyResources(policy CompiledPolicy) (map[string]*CiliumEBPF.M
 	}
 	programs, err := loadObjectPrograms(loadICMPEchoReply, maps, selections)
 	if err != nil {
-		return nil, nil, E.Errors(err, closeMaps(maps))
+		return nil, nil, nil, E.Errors(err, closeMaps(maps))
 	}
-	return maps, programs, nil
+	return maps, programs, mapMetadataFromOverrides(mapOverrides), nil
 }
 
 // PrepareICMPEchoReply loads a standalone responder with independent local and
@@ -108,7 +108,7 @@ func PrepareICMPEchoReply(
 	if len(policy.localForce.ipv4)+len(policy.localForce.ipv6)+len(policy.sharedForce.ipv4)+len(policy.sharedForce.ipv6) == 0 {
 		return nil, E.New("ICMP echo reply requires a configured force-intercept prefix")
 	}
-	maps, programs, err := loadICMPEchoReplyResources(policy)
+	maps, programs, mapMetadata, err := loadICMPEchoReplyResources(policy)
 	if err != nil {
 		return nil, E.Cause(err, "load icmp_echo_reply eBPF resources")
 	}
@@ -137,7 +137,7 @@ func PrepareICMPEchoReply(
 		return nil, E.Errors(E.Cause(err, "populate icmp_echo_reply eBPF control"), closeErr)
 	}
 	return &ICMPEchoReplyBackend{
-		runtime:   &tcRuntime{maps: maps, programs: programs},
+		runtime:   &tcRuntime{maps: maps, mapMetadata: mapMetadata, programs: programs},
 		controlFD: controlFD,
 	}, nil
 }
