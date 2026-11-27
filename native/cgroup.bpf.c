@@ -157,10 +157,19 @@ INLINE void delete_present(void *map, const void *key) {
 }
 
 INLINE bool is_cookie_bypassed(__u64 cookie) {
+#ifdef SB_EBPF_DIRECT_TGID
+    // The direct-TGID object never publishes userspace cookie metadata: the
+    // process identity is the self-bypass decision and its lifecycle needs no
+    // registration map. Compile the hash lookup out of every intercepted
+    // application connect/sendmsg operation.
+    (void)cookie;
+    return false;
+#else
     if (cookie == 0U) return false;
     __u32 *metadata = map_lookup(&cgroup_socket_bypass, &cookie);
     return metadata != 0 &&
         (*metadata & SB_EBPF_SOCKET_METADATA_SELF_BYPASS) != 0U;
+#endif
 }
 
 INLINE bool is_direct_self_bypassed(const struct sb_ebpf_cgroup_control *config) {
@@ -1115,13 +1124,16 @@ INLINE int release_socket_cookie(__u64 cookie, __u64 released_at_ns) {
         map_delete(&cgroup_udp_token_reverse, listener);
         map_delete(&cgroup_udp_token, &cookie);
     }
-    // Every socket in the cgroup is released through here, and only connected
-    // UDP and self-bypass sockets own these entries.
+    // Every socket in the cgroup is released through here, while only
+    // redirected TCP and connected UDP sockets own peer entries.
 #ifndef SB_EBPF_USE_SK_STORAGE
     delete_present(&cgroup_udp_peer, &cookie);
     delete_present(&cgroup_tcp_peer, &cookie);
 #endif
+#ifndef SB_EBPF_DIRECT_TGID
+    // Direct-TGID objects never publish cookie self-bypass metadata.
     delete_present(&cgroup_socket_bypass, &cookie);
+#endif
     return 1;
 }
 
