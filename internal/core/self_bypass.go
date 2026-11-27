@@ -406,7 +406,6 @@ func (b *SelfBypass) ActivateStorage() {
 			path.visibility = selfBypassVisibilitySKStorage
 			path.cleanup = selfBypassCleanupSKStorage
 			b.applySelfBypassPathLocked(path)
-			b.setLifecycleNeeds(true, true)
 		} else {
 			path := selfBypassCgroupSocketPath
 			path.visibility = selfBypassVisibilitySKStorage
@@ -421,7 +420,6 @@ func (b *SelfBypass) ActivateStorage() {
 	path.visibility = selfBypassVisibilitySKStorage
 	path.cleanup = selfBypassCleanupSKStorage
 	b.applySelfBypassPathLocked(path)
-	b.setLifecycleNeeds(true, true)
 }
 
 func (b *SelfBypass) setStorageFallback(reason string) {
@@ -435,7 +433,7 @@ func (b *SelfBypass) setStorageFallback(reason string) {
 		if b.storageProducer {
 			if err := b.rollbackStorageProducerLocked(); err != nil {
 				b.mode.Store(uint32(SelfBypassUserspace))
-				b.setPathDiagnostics(selfBypassDecisionUserspace, selfBypassProducerUserspace, selfBypassCleanupUserspace)
+				b.applySelfBypassPathLocked(selfBypassUserspacePath)
 				reason = "tc_storage_writer_rollback_failed"
 				mode = SelfBypassUserspace
 			}
@@ -473,7 +471,7 @@ func (b *SelfBypass) rollbackStorageProducerLocked() error {
 			err = b.verifyOwnerMetadata(false, b.cgroupConfig, false)
 		}
 		if err == nil {
-			b.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerSocketCreate, selfBypassCleanupSocketRelease)
+			b.applySelfBypassPathLocked(selfBypassCgroupSocketPath)
 		}
 	case SelfBypassCgroupSocketAddr, SelfBypassCgroupSocketAddrRelease:
 		err = b.attachCgroupSocketAddr(b.cgroupPath, b.cgroupConfig, b.cgroupOwnerTGID, -1)
@@ -484,13 +482,11 @@ func (b *SelfBypass) rollbackStorageProducerLocked() error {
 			err = b.attachCgroupRelease(b.cgroupPath, false)
 		}
 		if err == nil {
-			producer := selfBypassProducerCgroupAddr
-			cleanup := selfBypassCleanupSocketRelease
 			if mode == SelfBypassCgroupSocketAddr {
-				producer = selfBypassProducerUserspace
-				cleanup = selfBypassCleanupUserspace
+				b.applySelfBypassPathLocked(selfBypassCgroupAddressPath)
+			} else {
+				b.applySelfBypassPathLocked(selfBypassCgroupAddressReleasePath)
 			}
-			b.setPathDiagnostics(selfBypassDecisionCgroupTGID, producer, cleanup)
 		}
 	default:
 		return nil
@@ -610,7 +606,7 @@ func (b *SelfBypass) AttachCgroup(config SelfBypassCgroupConfig) error {
 			createReleaseErr = b.verifyOwnerMetadata(false, config, createStorageFD >= 0)
 			if createReleaseErr == nil {
 				b.storageProducer = createStorageFD >= 0
-				b.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerSocketCreate, selfBypassCleanupSocketRelease)
+				b.applySelfBypassPathLocked(selfBypassCgroupSocketPath)
 				b.mode.Store(uint32(SelfBypassCgroupSocket))
 				return nil
 			}
@@ -630,7 +626,7 @@ func (b *SelfBypass) AttachCgroup(config SelfBypassCgroupConfig) error {
 				createReleaseErr = b.verifyOwnerMetadata(false, config, false)
 				if createReleaseErr == nil {
 					b.fallbackReason = "sk_storage_cgroup_writer_unavailable"
-					b.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerSocketCreate, selfBypassCleanupSocketRelease)
+					b.applySelfBypassPathLocked(selfBypassCgroupSocketPath)
 					b.mode.Store(uint32(SelfBypassCgroupSocket))
 					return nil
 				}
@@ -650,7 +646,7 @@ func (b *SelfBypass) AttachCgroup(config SelfBypassCgroupConfig) error {
 			if socketAddrErr == nil {
 				if releaseErr := b.attachCgroupRelease(cgroupPath, false); releaseErr == nil {
 					b.storageProducer = socketAddrStorageFD >= 0
-					b.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerCgroupAddr, selfBypassCleanupSocketRelease)
+					b.applySelfBypassPathLocked(selfBypassCgroupAddressReleasePath)
 					b.mode.Store(uint32(SelfBypassCgroupSocketAddrRelease))
 					return nil
 				}
@@ -659,7 +655,7 @@ func (b *SelfBypass) AttachCgroup(config SelfBypassCgroupConfig) error {
 				// closed-entry reclamation remains the last-resort safety net.
 				b.fallbackReason = "socket_release_unavailable"
 				b.storageProducer = socketAddrStorageFD >= 0
-				b.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerUserspace, selfBypassCleanupUserspace)
+				b.applySelfBypassPathLocked(selfBypassCgroupAddressPath)
 				b.mode.Store(uint32(SelfBypassCgroupSocketAddr))
 				return nil
 			}
@@ -678,12 +674,12 @@ func (b *SelfBypass) AttachCgroup(config SelfBypassCgroupConfig) error {
 				if socketAddrErr == nil {
 					if releaseErr := b.attachCgroupRelease(cgroupPath, false); releaseErr == nil {
 						b.fallbackReason = "sk_storage_cgroup_writer_unavailable"
-						b.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerCgroupAddr, selfBypassCleanupSocketRelease)
+						b.applySelfBypassPathLocked(selfBypassCgroupAddressReleasePath)
 						b.mode.Store(uint32(SelfBypassCgroupSocketAddrRelease))
 						return nil
 					}
 					b.fallbackReason = "socket_release_unavailable"
-					b.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerUserspace, selfBypassCleanupUserspace)
+					b.applySelfBypassPathLocked(selfBypassCgroupAddressPath)
 					b.mode.Store(uint32(SelfBypassCgroupSocketAddr))
 					return nil
 				}
@@ -705,7 +701,7 @@ func (b *SelfBypass) AttachCgroup(config SelfBypassCgroupConfig) error {
 	// mode, otherwise the interception backend cannot attach its own
 	// multi-program/link hook afterwards.
 	if releaseErr := b.attachCgroupRelease(cgroupPath, true); releaseErr == nil {
-		b.setPathDiagnostics(selfBypassDecisionUserspace, selfBypassProducerUserspace, selfBypassCleanupUserspace)
+		b.applySelfBypassPathLocked(selfBypassUserspaceReleasePath)
 		b.mode.Store(uint32(SelfBypassUserspaceRelease))
 		b.fallbackReason = "cgroup_socket_hooks_unavailable"
 		return nil
@@ -714,19 +710,6 @@ func (b *SelfBypass) AttachCgroup(config SelfBypassCgroupConfig) error {
 		attachErrors = append(attachErrors, releaseErr)
 	}
 	return E.Errors(attachErrors...)
-}
-
-func (b *SelfBypass) setPathDiagnostics(decision, producer, cleanup string) {
-	path := selfBypassUserspacePath
-	path.decision = decision
-	path.producer = producer
-	path.cleanup = cleanup
-	path.register = producer == selfBypassProducerUserspace
-	path.unregister = cleanup == selfBypassCleanupUserspace
-	if producer != selfBypassProducerUserspace {
-		path.reclaim = "none"
-	}
-	b.applySelfBypassPathLocked(path)
 }
 
 func (b *SelfBypass) applySelfBypassPathLocked(path selfBypassPath) {

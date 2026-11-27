@@ -291,7 +291,7 @@ func TestSelfBypassLifecycleDimensions(t *testing.T) {
 	if !bypass.NeedsUserspaceRegistration() || !bypass.NeedsUserspaceUnregister() {
 		t.Fatal("default self-bypass lifecycle does not own userspace registration")
 	}
-	bypass.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerSocketCreate, selfBypassCleanupSocketRelease)
+	bypass.applySelfBypassPathLocked(selfBypassCgroupSocketPath)
 	diagnostics := bypass.Diagnostics()
 	if diagnostics.DecisionBackend != selfBypassDecisionCgroupTGID ||
 		diagnostics.ProducerBackend != selfBypassProducerSocketCreate ||
@@ -339,7 +339,7 @@ func TestSelfBypassStorageActivationUsesActualProducer(t *testing.T) {
 	storage := &CiliumEBPF.Map{}
 	cgroup := &SelfBypass{storage: storage, storageProducer: true}
 	cgroup.mode.Store(uint32(SelfBypassCgroupSocket))
-	cgroup.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerSocketCreate, selfBypassCleanupSocketRelease)
+	cgroup.applySelfBypassPathLocked(selfBypassCgroupSocketPath)
 	cgroup.ActivateStorage()
 	if diagnostics := cgroup.Diagnostics(); diagnostics.VisibilityBackend != selfBypassVisibilitySKStorage ||
 		diagnostics.ProducerBackend != selfBypassProducerSocketCreate ||
@@ -349,7 +349,7 @@ func TestSelfBypassStorageActivationUsesActualProducer(t *testing.T) {
 	}
 	address := &SelfBypass{storage: storage, storageProducer: true}
 	address.mode.Store(uint32(SelfBypassCgroupSocketAddr))
-	address.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerUserspace, selfBypassCleanupUserspace)
+	address.applySelfBypassPathLocked(selfBypassCgroupAddressPath)
 	address.ActivateStorage()
 	if diagnostics := address.Diagnostics(); diagnostics.ProducerBackend != selfBypassProducerCgroupAddr ||
 		diagnostics.CleanupBackend != selfBypassCleanupSKStorage ||
@@ -358,7 +358,7 @@ func TestSelfBypassStorageActivationUsesActualProducer(t *testing.T) {
 	}
 
 	userspace := &SelfBypass{storage: storage}
-	userspace.setPathDiagnostics(selfBypassDecisionUserspace, selfBypassProducerUserspace, selfBypassCleanupUserspace)
+	userspace.applySelfBypassPathLocked(selfBypassUserspacePath)
 	userspace.ActivateStorage()
 	if diagnostics := userspace.Diagnostics(); diagnostics.VisibilityBackend != selfBypassVisibilitySKStorage ||
 		diagnostics.ProducerBackend != selfBypassProducerUserspace ||
@@ -386,7 +386,10 @@ func TestSelfBypassStorageSelectionRequiresCurrentReader(t *testing.T) {
 func TestSelfBypassStorageFallbackRestoresCookieDiagnostics(t *testing.T) {
 	bypass := &SelfBypass{storageRequested: true}
 	bypass.mode.Store(uint32(SelfBypassCgroupSocket))
-	bypass.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerUserspace, selfBypassCleanupSKStorage)
+	storagePath := selfBypassCgroupSocketPath
+	storagePath.visibility = selfBypassVisibilitySKStorage
+	storagePath.cleanup = selfBypassCleanupSKStorage
+	bypass.applySelfBypassPathLocked(storagePath)
 	bypass.setStorageFallback("tc_storage_object_load_failed")
 	diagnostics := bypass.Diagnostics()
 	if diagnostics.VisibilityBackend != selfBypassVisibilityCookieHash ||
