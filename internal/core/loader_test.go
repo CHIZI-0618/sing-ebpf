@@ -634,6 +634,8 @@ func TestVerifierLogRetryMaskedError(t *testing.T) {
 	}{
 		{name: "rejected log buffer", err: fmt.Errorf("program p: %w", &CiliumEBPF.VerifierError{Cause: unix.EINVAL}), want: true},
 		{name: "verifier rejection", err: &CiliumEBPF.VerifierError{Cause: unix.EINVAL, Log: []string{"invalid func unknown#99"}}, want: false},
+		{name: "structured diagnostic", err: &CiliumEBPF.VerifierError{Cause: unix.EINVAL, Diagnostics: []string{"Verification failed: Register Type Safety"}}, want: false},
+		{name: "verifier stats", err: &CiliumEBPF.VerifierError{Cause: unix.EINVAL, Stats: "processed 1 insns"}, want: false},
 		{name: "complexity limit", err: &CiliumEBPF.VerifierError{Cause: unix.E2BIG}, want: false},
 		{name: "no verifier error", err: unix.EINVAL, want: false},
 	} {

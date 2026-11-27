@@ -464,7 +464,8 @@ func loadObjectProgramsWithOptions(
 // verifier output, which is what a rejected verifier log buffer looks like.
 func verifierLogRetryMaskedError(err error) bool {
 	var verifierErr *CiliumEBPF.VerifierError
-	return errors.Is(err, unix.EINVAL) && errors.As(err, &verifierErr) && len(verifierErr.Log) == 0
+	return errors.Is(err, unix.EINVAL) && errors.As(err, &verifierErr) &&
+		len(verifierErr.Log) == 0 && len(verifierErr.Diagnostics) == 0 && verifierErr.Stats == ""
 }
 
 func closePrograms(programs []*CiliumEBPF.Program) error {

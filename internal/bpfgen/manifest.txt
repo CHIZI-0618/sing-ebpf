@@ -2,7 +2,7 @@ generator: Android NDK r29 Clang 21
 targets: bpfel,bpfeb
 cflags: -mcpu=v1 -O2 -g0 -ffreestanding -mllvm -disable-block-placement -mllvm -disable-branch-fold -nostdinc -Inative -isystem <clang-resource>/include -isystem <ndk-sysroot>/usr/include -isystem <ndk-sysroot>/usr/include/aarch64-linux-android
 include_environment: cleared
-bpf2go: v0.22.1-0.20260910105759-60e81073fdc6
+bpf2go: v0.22.1-0.20261119135504-862b60f0fc93
 clang: Android (13989888, +pgo, +bolt, +lto, +mlgo, based on r563880c) clang version 21.0.0 (https://android.googlesource.com/toolchain/llvm-project 5e96669f06077099aa41290cdb4c5e6fa0f59349)
 d0285d428b5c2fa871a3479023900031950bdb3dc84e8db5e13c2d89890347d3  native/abi.h
 378558ed32e8b44683086d02a170e3994fe48b47c73ac37913d80f93491d34e4  native/bpf_compat.h
