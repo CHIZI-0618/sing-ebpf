@@ -185,6 +185,70 @@ const (
 	bpfSockAddrSocketOffset = 64
 )
 
+// selfBypassPath is the resolved ownership contract for one running backend.
+// Keeping the fields together prevents fallback branches from updating the
+// decision, producer, visibility and cleanup diagnostics independently.
+type selfBypassPath struct {
+	decision   string
+	producer   string
+	visibility string
+	cleanup    string
+	reclaim    string
+	register   bool
+	unregister bool
+}
+
+var (
+	selfBypassUserspacePath = selfBypassPath{
+		decision:   selfBypassDecisionUserspace,
+		producer:   selfBypassProducerUserspace,
+		visibility: selfBypassVisibilityCookieHash,
+		cleanup:    selfBypassCleanupUserspace,
+		reclaim:    selfBypassReclaimProcFD,
+		register:   true,
+		unregister: true,
+	}
+	selfBypassCgroupSocketPath = selfBypassPath{
+		decision:   selfBypassDecisionCgroupTGID,
+		producer:   selfBypassProducerSocketCreate,
+		visibility: selfBypassVisibilityCookieHash,
+		cleanup:    selfBypassCleanupSocketRelease,
+		reclaim:    "none",
+	}
+	selfBypassCgroupAddressPath = selfBypassPath{
+		decision:   selfBypassDecisionCgroupTGID,
+		producer:   selfBypassProducerCgroupAddr,
+		visibility: selfBypassVisibilityCookieHash,
+		cleanup:    selfBypassCleanupUserspace,
+		reclaim:    selfBypassReclaimProcFD,
+		register:   true,
+		unregister: true,
+	}
+	selfBypassCgroupAddressReleasePath = selfBypassPath{
+		decision:   selfBypassDecisionCgroupTGID,
+		producer:   selfBypassProducerCgroupAddr,
+		visibility: selfBypassVisibilityCookieHash,
+		cleanup:    selfBypassCleanupSocketRelease,
+		reclaim:    "none",
+	}
+	selfBypassUserspaceReleasePath = selfBypassPath{
+		decision:   selfBypassDecisionUserspace,
+		producer:   selfBypassProducerUserspace,
+		visibility: selfBypassVisibilityCookieHash,
+		cleanup:    selfBypassCleanupUserspace,
+		reclaim:    selfBypassReclaimProcFD,
+		register:   true,
+		unregister: true,
+	}
+	selfBypassDirectTGIDPath = selfBypassPath{
+		decision:   selfBypassDecisionDirectTGID,
+		producer:   selfBypassProducerNone,
+		visibility: selfBypassVisibilityDirectTGID,
+		cleanup:    selfBypassCleanupNone,
+		reclaim:    "none",
+	}
+)
+
 // CleanupMode reports how entries in the self-bypass map are removed.
 // UserspaceRelease deliberately reports userspace_unregister as well: its
 // release hook is only a fallback, while the owner that registered the socket
@@ -334,22 +398,29 @@ func (b *SelfBypass) ActivateStorage() {
 		return
 	}
 	b.storageActive = true
-	b.visibilityBackend = selfBypassVisibilitySKStorage
-	b.cleanupBackend = selfBypassCleanupSKStorage
 	if b.storageProducer {
 		if b.mode.Load() == uint32(SelfBypassCgroupSocketAddr) {
 			// Address hooks own publication, while userspace still removes the
 			// cookie shadow when sock_release is unavailable.
-			b.producerBackend = selfBypassProducerCgroupAddr
-			b.reclaimBackend = selfBypassReclaimProcFD
+			path := selfBypassCgroupAddressPath
+			path.visibility = selfBypassVisibilitySKStorage
+			path.cleanup = selfBypassCleanupSKStorage
+			b.applySelfBypassPathLocked(path)
 			b.setLifecycleNeeds(true, true)
+		} else {
+			path := selfBypassCgroupSocketPath
+			path.visibility = selfBypassVisibilitySKStorage
+			path.cleanup = selfBypassCleanupSKStorage
+			b.applySelfBypassPathLocked(path)
 		}
 		return
 	}
 	// A non-exclusive cgroup cannot safely publish metadata for only this
 	// process. Userspace writes storage through the live socket FD instead.
-	b.producerBackend = selfBypassProducerUserspace
-	b.reclaimBackend = selfBypassReclaimProcFD
+	path := selfBypassUserspacePath
+	path.visibility = selfBypassVisibilitySKStorage
+	path.cleanup = selfBypassCleanupSKStorage
+	b.applySelfBypassPathLocked(path)
 	b.setLifecycleNeeds(true, true)
 }
 
@@ -379,13 +450,13 @@ func (b *SelfBypass) setStorageFallback(reason string) {
 func (b *SelfBypass) setCookiePathDiagnosticsLocked(mode SelfBypassMode) {
 	switch mode {
 	case SelfBypassCgroupSocket:
-		b.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerSocketCreate, selfBypassCleanupSocketRelease)
+		b.applySelfBypassPathLocked(selfBypassCgroupSocketPath)
 	case SelfBypassCgroupSocketAddrRelease:
-		b.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerCgroupAddr, selfBypassCleanupSocketRelease)
+		b.applySelfBypassPathLocked(selfBypassCgroupAddressReleasePath)
 	case SelfBypassCgroupSocketAddr:
-		b.setPathDiagnostics(selfBypassDecisionCgroupTGID, selfBypassProducerUserspace, selfBypassCleanupUserspace)
+		b.applySelfBypassPathLocked(selfBypassCgroupAddressPath)
 	default:
-		b.setPathDiagnostics(selfBypassDecisionUserspace, selfBypassProducerUserspace, selfBypassCleanupUserspace)
+		b.applySelfBypassPathLocked(selfBypassUserspacePath)
 	}
 }
 
@@ -484,13 +555,7 @@ func (b *SelfBypass) AttachCgroup(config SelfBypassCgroupConfig) error {
 			config.Direct = false
 			b.directTGID = ownerTGID
 			b.directFallback = config
-			b.decisionBackend = selfBypassDecisionDirectTGID
-			b.producerBackend = selfBypassProducerNone
-			b.visibilityBackend = selfBypassVisibilityDirectTGID
-			b.cleanupBackend = selfBypassCleanupNone
-			b.reclaimBackend = "none"
-			b.attachmentBackend = "none"
-			b.setLifecycleNeeds(false, false)
+			b.applySelfBypassPathLocked(selfBypassDirectTGIDPath)
 			b.mode.Store(uint32(SelfBypassDirectTGID))
 			return nil
 		}
@@ -652,17 +717,26 @@ func (b *SelfBypass) AttachCgroup(config SelfBypassCgroupConfig) error {
 }
 
 func (b *SelfBypass) setPathDiagnostics(decision, producer, cleanup string) {
-	b.decisionBackend = decision
-	b.producerBackend = producer
-	b.visibilityBackend = selfBypassVisibilityCookieHash
-	b.cleanupBackend = cleanup
-	if producer == selfBypassProducerUserspace {
-		b.reclaimBackend = selfBypassReclaimProcFD
-	} else {
-		b.reclaimBackend = "none"
+	path := selfBypassUserspacePath
+	path.decision = decision
+	path.producer = producer
+	path.cleanup = cleanup
+	path.register = producer == selfBypassProducerUserspace
+	path.unregister = cleanup == selfBypassCleanupUserspace
+	if producer != selfBypassProducerUserspace {
+		path.reclaim = "none"
 	}
+	b.applySelfBypassPathLocked(path)
+}
+
+func (b *SelfBypass) applySelfBypassPathLocked(path selfBypassPath) {
+	b.decisionBackend = path.decision
+	b.producerBackend = path.producer
+	b.visibilityBackend = path.visibility
+	b.cleanupBackend = path.cleanup
+	b.reclaimBackend = path.reclaim
 	b.attachmentBackend = b.currentAttachmentBackend()
-	b.setLifecycleNeeds(producer == selfBypassProducerUserspace, cleanup == selfBypassCleanupUserspace)
+	b.setLifecycleNeeds(path.register, path.unregister)
 }
 
 func (b *SelfBypass) setLifecycleNeeds(registration, unregister bool) {

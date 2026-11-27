@@ -303,6 +303,38 @@ func TestSelfBypassLifecycleDimensions(t *testing.T) {
 	}
 }
 
+func TestSelfBypassResolvedPathsKeepLifecycleDimensionsTogether(t *testing.T) {
+	tests := []struct {
+		name       string
+		path       selfBypassPath
+		register   bool
+		unregister bool
+	}{
+		{"userspace", selfBypassUserspacePath, true, true},
+		{"cgroup socket", selfBypassCgroupSocketPath, false, false},
+		{"cgroup address", selfBypassCgroupAddressPath, true, true},
+		{"cgroup address release", selfBypassCgroupAddressReleasePath, false, false},
+		{"direct tgid", selfBypassDirectTGIDPath, false, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			bypass := &SelfBypass{}
+			bypass.applySelfBypassPathLocked(test.path)
+			diagnostics := bypass.Diagnostics()
+			if diagnostics.DecisionBackend != test.path.decision ||
+				diagnostics.ProducerBackend != test.path.producer ||
+				diagnostics.VisibilityBackend != test.path.visibility ||
+				diagnostics.CleanupBackend != test.path.cleanup ||
+				diagnostics.ReclaimBackend != test.path.reclaim {
+				t.Fatalf("resolved path drifted: %+v", diagnostics)
+			}
+			if bypass.NeedsUserspaceRegistration() != test.register || bypass.NeedsUserspaceUnregister() != test.unregister {
+				t.Fatalf("lifecycle ownership drifted: registration=%v unregister=%v", bypass.NeedsUserspaceRegistration(), bypass.NeedsUserspaceUnregister())
+			}
+		})
+	}
+}
+
 func TestSelfBypassStorageActivationUsesActualProducer(t *testing.T) {
 	storage := &CiliumEBPF.Map{}
 	cgroup := &SelfBypass{storage: storage, storageProducer: true}
