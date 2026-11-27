@@ -368,6 +368,47 @@ func TestSelfBypassStorageActivationUsesActualProducer(t *testing.T) {
 	}
 }
 
+func TestSelfBypassPathCombinationMatrix(t *testing.T) {
+	storage := &CiliumEBPF.Map{}
+	tests := []struct {
+		name              string
+		mode              SelfBypassMode
+		path              selfBypassPath
+		storageProducer   bool
+		storageDecision   string
+		storageProducerID string
+		register          bool
+		unregister        bool
+	}{
+		{"userspace", SelfBypassUserspace, selfBypassUserspacePath, false, selfBypassDecisionUserspace, selfBypassProducerUserspace, true, true},
+		{"cgroup socket", SelfBypassCgroupSocket, selfBypassCgroupSocketPath, true, selfBypassDecisionCgroupTGID, selfBypassProducerSocketCreate, false, false},
+		{"cgroup address", SelfBypassCgroupSocketAddr, selfBypassCgroupAddressPath, true, selfBypassDecisionCgroupTGID, selfBypassProducerCgroupAddr, true, true},
+		{"cgroup address release", SelfBypassCgroupSocketAddrRelease, selfBypassCgroupAddressReleasePath, true, selfBypassDecisionCgroupTGID, selfBypassProducerCgroupAddr, false, false},
+		{"userspace release", SelfBypassUserspaceRelease, selfBypassUserspaceReleasePath, false, selfBypassDecisionUserspace, selfBypassProducerUserspace, true, true},
+		{"direct tgid", SelfBypassDirectTGID, selfBypassDirectTGIDPath, false, selfBypassDecisionDirectTGID, selfBypassProducerNone, false, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			bypass := &SelfBypass{storage: storage, storageProducer: test.storageProducer}
+			bypass.mode.Store(uint32(test.mode))
+			bypass.applySelfBypassPathLocked(test.path)
+			bypass.ActivateStorage()
+			diagnostics := bypass.Diagnostics()
+			if diagnostics.DecisionBackend != test.storageDecision || diagnostics.ProducerBackend != test.storageProducerID ||
+				bypass.NeedsUserspaceRegistration() != test.register || bypass.NeedsUserspaceUnregister() != test.unregister {
+				t.Fatalf("storage path ownership drifted: %+v registration=%v unregister=%v", diagnostics, bypass.NeedsUserspaceRegistration(), bypass.NeedsUserspaceUnregister())
+			}
+			if test.mode == SelfBypassDirectTGID {
+				if diagnostics.VisibilityBackend != selfBypassVisibilityDirectTGID || diagnostics.CleanupBackend != selfBypassCleanupNone {
+					t.Fatalf("direct TGID unexpectedly selected storage: %+v", diagnostics)
+				}
+			} else if diagnostics.VisibilityBackend != selfBypassVisibilitySKStorage || diagnostics.CleanupBackend != selfBypassCleanupSKStorage {
+				t.Fatalf("storage path was not activated: %+v", diagnostics)
+			}
+		})
+	}
+}
+
 func TestSelfBypassStorageSelectionRequiresCurrentReader(t *testing.T) {
 	storage := &CiliumEBPF.Map{}
 	bypass := &SelfBypass{

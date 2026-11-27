@@ -399,14 +399,20 @@ func (b *SelfBypass) ActivateStorage() {
 	}
 	b.storageActive = true
 	if b.storageProducer {
-		if b.mode.Load() == uint32(SelfBypassCgroupSocketAddr) {
+		switch SelfBypassMode(b.mode.Load()) {
+		case SelfBypassCgroupSocketAddr:
 			// Address hooks own publication, while userspace still removes the
 			// cookie shadow when sock_release is unavailable.
 			path := selfBypassCgroupAddressPath
 			path.visibility = selfBypassVisibilitySKStorage
 			path.cleanup = selfBypassCleanupSKStorage
 			b.applySelfBypassPathLocked(path)
-		} else {
+		case SelfBypassCgroupSocketAddrRelease:
+			path := selfBypassCgroupAddressReleasePath
+			path.visibility = selfBypassVisibilitySKStorage
+			path.cleanup = selfBypassCleanupSKStorage
+			b.applySelfBypassPathLocked(path)
+		default:
 			path := selfBypassCgroupSocketPath
 			path.visibility = selfBypassVisibilitySKStorage
 			path.cleanup = selfBypassCleanupSKStorage
