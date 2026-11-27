@@ -150,7 +150,7 @@ NOINLINE int redirect_isolated(struct __sk_buff *skb, const struct sb_tc_control
     struct sb_tc_assign_value assignment = {
         .socket_cookie = cookie, .last_seen_ns = now, .ifindex = value.ifindex,
         .path = path, .source_mac_valid = ethernet && path == SB_TC_PATH_SHARED,
-        .generation = next_assignment_generation(previous),
+        .generation = next_assignment_generation(previous, now),
         .network_generation = control->network_generation,
     };
     __builtin_memcpy(assignment.source_mac, value.destination_mac, 6U);

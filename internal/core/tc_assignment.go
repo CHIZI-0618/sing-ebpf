@@ -28,8 +28,9 @@ type tcAssignKey struct {
 
 type tcAssignmentClaim struct {
 	SocketCookie uint64
-	Generation   uint32
+	Generation   uint64
 	State        uint32
+	Reserved     uint32
 }
 
 const (
@@ -40,13 +41,12 @@ const (
 type TCAssignment struct {
 	SocketCookie      uint64
 	LastSeenNS        uint64
+	Generation        uint64
 	InterfaceIndex    uint32
 	SourceMAC         MACAddress
 	Path              uint8
 	SourceMACValid    uint8
-	Generation        uint32
 	NetworkGeneration uint32
-	Reserved          [4]byte
 }
 
 // TCFlowSweepResult describes one bounded cleanup pass. Entries are
