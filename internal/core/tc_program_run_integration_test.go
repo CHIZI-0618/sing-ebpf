@@ -52,6 +52,31 @@ func TestTCProgramRunIntegration(t *testing.T) {
 	if action != testTCActRedirect {
 		t.Fatalf("selected flow did not reach socket assignment: action=%d", action)
 	}
+	assignmentMap := backend.runtime.maps["tc_assignment"]
+	var assignmentKey tcAssignKey
+	var firstAssignment TCAssignment
+	iterator := assignmentMap.Iterate()
+	found := iterator.Next(&assignmentKey, &firstAssignment)
+	if err = iterator.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !found || firstAssignment.Generation == 0 {
+		t.Fatalf("selected flow has no generation: found=%v assignment=%+v", found, firstAssignment)
+	}
+	if err = assignmentMap.Delete(&assignmentKey); err != nil {
+		t.Fatal(err)
+	}
+	action, _ = runTCProgram(t, sharedIngress, selected)
+	if action != testTCActRedirect {
+		t.Fatalf("recreated flow did not reach socket assignment: action=%d", action)
+	}
+	var recreatedAssignment TCAssignment
+	if err = assignmentMap.Lookup(&assignmentKey, &recreatedAssignment); err != nil {
+		t.Fatal(err)
+	}
+	if recreatedAssignment.Generation == 0 || recreatedAssignment.Generation == firstAssignment.Generation {
+		t.Fatalf("assignment generation repeated after delete/recreate: before=%d after=%d", firstAssignment.Generation, recreatedAssignment.Generation)
+	}
 
 	matchedCIDR := append([]byte(nil), selected...)
 	matchedCIDR[11] = 2
