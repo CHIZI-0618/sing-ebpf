@@ -251,8 +251,9 @@ func (b *CgroupBackend) UDPUserspaceCleanupMode() string {
 
 // UDPReleaseNotificationDrops returns the number of socket-release events
 // that could not be submitted because the optional ring buffer was full.
-// It is read only when diagnostics are requested and does not add polling or
-// userspace work to the normal data path.
+// Diagnostics read it on demand; recovery watchdogs may also sample it at low
+// frequency so loss triggers a bounded scan without scanning during healthy
+// ring-buffer operation.
 func (b *CgroupBackend) UDPReleaseNotificationDrops() (uint64, error) {
 	return b.UDPReleaseStat(CgroupUDPStatReleaseNotificationDrops)
 }
@@ -270,8 +271,9 @@ const (
 	CgroupUDPStatUDPRecoveryFailure
 )
 
-// UDPReleaseStat reads one aggregated per-CPU cgroup admission counter. It is
-// diagnostic-only and never runs from a packet or maintenance path.
+// UDPReleaseStat reads one aggregated per-CPU cgroup admission counter. Most
+// callers are diagnostics; the recovery watchdog also samples the release-drop
+// counter at low frequency so healthy ring-buffer operation needs no map scan.
 func (b *CgroupBackend) UDPReleaseStat(stat CgroupUDPStat) (uint64, error) {
 	if b == nil {
 		return 0, unix.EOPNOTSUPP
