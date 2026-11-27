@@ -25,6 +25,7 @@ type RuntimeResources struct {
 type RuntimeMapResource struct {
 	ID       CiliumEBPF.MapID
 	metadata mapMetadata
+	info     *CiliumEBPF.MapInfo
 }
 
 func (r *RuntimeResources) add(programs []*CiliumEBPF.Program, maps map[string]*CiliumEBPF.Map, metadata map[string]mapMetadata) {
@@ -52,7 +53,7 @@ func (r *RuntimeResources) add(programs []*CiliumEBPF.Program, maps map[string]*
 			continue
 		}
 		if id, ok := info.ID(); ok {
-			r.Maps = append(r.Maps, RuntimeMapResource{ID: id, metadata: metadata[name].normalized()})
+			r.Maps = append(r.Maps, RuntimeMapResource{ID: id, metadata: metadata[name].normalized(), info: info})
 		}
 	}
 }
@@ -165,13 +166,12 @@ func InspectRuntimeResources(owners ...RuntimeResources) RuntimeState {
 			state.MapOccupancy.Maps = append(state.MapOccupancy.Maps, MapOccupancy{ID: resource.ID, Error: fmt.Sprint(err), Pressure: "unavailable"})
 			continue
 		}
-		info, err := m.Info()
-		if err != nil {
+		if resource.info == nil {
 			_ = m.Close()
-			state.MapOccupancy.Maps = append(state.MapOccupancy.Maps, MapOccupancy{ID: resource.ID, Error: fmt.Sprint(err), Pressure: "unavailable"})
+			state.MapOccupancy.Maps = append(state.MapOccupancy.Maps, MapOccupancy{ID: resource.ID, Error: "map metadata snapshot unavailable", Pressure: "unavailable"})
 			continue
 		}
-		state.MapOccupancy.Maps = append(state.MapOccupancy.Maps, inspectMapOccupancy(m, resource.ID, info, resource.metadata))
+		state.MapOccupancy.Maps = append(state.MapOccupancy.Maps, inspectMapOccupancy(m, resource.ID, resource.info, resource.metadata))
 		_ = m.Close()
 	}
 	state.MapOccupancy.Status = mapOccupancyStatus(state.MapOccupancy.Maps)
