@@ -1,14 +1,14 @@
 module github.com/CHIZI-0618/sing-ebpf
 
-go 1.25.5
+go 1.26.11
 
 require (
 	github.com/cilium/ebpf v0.22.1-0.20260910105759-60e81073fdc6
-	github.com/sagernet/netlink v0.0.0-20260814022025-64455d367bbf
-	github.com/sagernet/sing v0.9.7-0.20261023115510-03a6cce64bf7
-	go4.org/netipx v0.0.0-20231129151722-fdeea329fbba
-	golang.org/x/net v0.57.0
-	golang.org/x/sys v0.47.0
+	github.com/sagernet/netlink v0.0.0-20261125120807-b006b90aa077
+	github.com/sagernet/sing v0.9.7-0.20261125122036-9b11dbe28a7d
+	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
+	golang.org/x/net v0.63.0
+	golang.org/x/sys v0.50.0
 )
 
-require github.com/vishvananda/netns v0.0.0-20211101163701-50045581ed74
+require github.com/vishvananda/netns v0.0.5
