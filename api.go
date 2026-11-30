@@ -65,6 +65,7 @@ type (
 	MapEntryCount                  = core.MapEntryCount
 	MapOccupancyReport             = core.MapOccupancyReport
 	UDPStateDiagnostics            = core.UDPStateDiagnostics
+	CgroupDiagnostics              = core.CgroupDiagnostics
 	UDPReleaseEvent                = core.UDPReleaseEvent
 	UDPRecoverySweepResult         = core.UDPRecoverySweepResult
 )

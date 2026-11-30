@@ -24,7 +24,7 @@ interpreting their own configuration and route rules.
 
 | Path | Root package owns | `runtime` owns | Consumer owns |
 | --- | --- | --- | --- |
-| local cgroup | object selection, token/original maps, redirect routes, cgroup links, release cleanup | none | listeners, accepted TCP metadata, UDP NAT/session state, UID/package policy |
+| local cgroup | object selection, token/original maps, redirect routes, cgroup links, release cleanup | UDP recovery deadlines, loss recovery and bounded scan scheduling | listeners, accepted TCP metadata, UDP NAT/session state, release-event reader, UID/package policy |
 | local socket assignment | programs/maps, scoped policy, assignment/return state, cookie self-bypass | default-interface attachment, private-netns delivery veth and routing, reconciliation | namespace lifetime, listeners/sessions, process metadata, interface events, diagnostics |
 | shared socket assignment | programs/maps, assignments, return routes, source policy | downstream attachment, isolated delivery veth, private policy routing, reconciliation | namespace lifetime, listeners, shared-source metadata, TCP/UDP handling |
 | shared packet rewrite | rewrite programs/maps, flow lookup/update and counters | downstream attachment, `route_localnet`, health and rollback | token listeners, userspace flow lifecycle, policy translation, warning presentation |
@@ -135,6 +135,11 @@ and never exposes kernel handles or performs periodic map scans. The consumer
 may add monitor-owned health timestamps and network generations, but must not
 turn the library snapshot into a packet counter or a second lifecycle owner.
 
+`CgroupBackend.Diagnostics` collects attach and UDP mechanism state under one
+owner lock. `runtime.SharedPacketRewriteRuntime.State` collects enablement,
+closure and rebuild requirements together. Consumers should use these snapshots
+instead of combining independently read lifecycle fields.
+
 Keep the following in the consumer:
 
 - JSON options, defaulting, and validation;
@@ -231,6 +236,14 @@ objects for little- and big-endian targets. `boundary_test.go` must continue to
 reject every sing-box or sing-tun import anywhere in the source and test tree.
 
 ## Maintenance and diagnostics
+
+`runtime.UDPRecoveryScheduler` owns cgroup UDP release deadlines, coalesced loss
+recovery and partial-scan continuation. The consumer owns the release-event
+reader and its application callbacks, then enqueues value-only events. Kernel
+ring-buffer loss and userspace queue overflow remain separate signals. Healthy
+event-driven operation checks the loss counter without scanning maps; a failed
+reader selects periodic bounded recovery. `Stop` cancels and joins the worker
+before the backend closes. A stopped scheduler cannot restart.
 
 Shared rewrite and TC assignment/return jobs use one bounded scheduling model,
 with independent cursors, deadlines and pressure state. Activity coalesces;

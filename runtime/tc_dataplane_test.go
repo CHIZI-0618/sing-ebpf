@@ -24,7 +24,7 @@ func TestTCRuntimeNetworkInfoIsValueOnlySnapshot(t *testing.T) {
 			priority: 10000,
 		},
 	}
-	info := runtime.NetworkInfo()
+	info := runtime.TCDiagnostics().NetworkInfo
 	if info.DeliveryInterface != "sb-delivery0" || info.RoutingMark != 0x10000 || info.RoutingTable != 2022 || info.RoutingPriority != 10000 {
 		t.Fatalf("unexpected TC network snapshot: %+v", info)
 	}

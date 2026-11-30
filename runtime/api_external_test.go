@@ -33,7 +33,7 @@ func TestPublicSharedRuntimeWaitingStateHasLifetime(t *testing.T) {
 	if runtime.IsClosed() {
 		t.Fatal("runtime waiting for its first interface reports itself closed")
 	}
-	if runtime.IsEnabled() || runtime.Backend() != nil {
+	if runtime.State().Enabled || runtime.Backend() != nil {
 		t.Fatal("waiting runtime unexpectedly enabled or created a backend")
 	}
 	if err := runtime.Reconcile(nil, nil); err != nil {
@@ -45,7 +45,7 @@ func TestPublicSharedRuntimeWaitingStateHasLifetime(t *testing.T) {
 	if !runtime.IsClosed() {
 		t.Fatal("shared runtime did not transition to closed")
 	}
-	if !runtime.BackendClosed() {
+	if !runtime.State().BackendClosed {
 		t.Fatal("closed shared runtime reports an open backend state")
 	}
 	if err := runtime.Close(); err != nil {

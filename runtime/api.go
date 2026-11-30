@@ -40,13 +40,11 @@ func AvailableLocalTCInterface(enabled bool, interfaceName string) (string, erro
 // TCRuntime is the complete TC socket-assignment resource lifetime.
 type TCRuntime interface {
 	Backend() *core.TCBackend
-	NetworkInfo() core.TCNetworkInfo
 	TCDiagnostics() core.TCDiagnostics
 	Reconcile(localInterface string, sharedInterfaces []string, hostAddresses []netip.Addr) error
 	HealthCheck(localInterface string, sharedInterfaces []string, hostAddresses []netip.Addr) (bool, error)
 	RepairInfrastructure() (bool, error)
 	AttachmentStateChanged(localInterface string, sharedInterfaces []string) (bool, error)
-	AttachmentDescriptions() []string
 	AttachmentDiagnostics() []core.AttachmentInfo
 	UpdateHostAddresses(hostAddresses []netip.Addr) error
 	Disable() error
@@ -103,31 +101,6 @@ func (d *tcDataPlane) Backend() *core.TCBackend {
 	d.access.Lock()
 	defer d.access.Unlock()
 	return d.backend
-}
-
-func (d *tcDataPlane) NetworkInfo() core.TCNetworkInfo {
-	if d == nil {
-		return core.TCNetworkInfo{}
-	}
-	d.access.Lock()
-	defer d.access.Unlock()
-	var info core.TCNetworkInfo
-	if d.namespace != nil {
-		info.Namespace = d.namespace.Path()
-	}
-	if d.delivery != nil {
-		info.DeliveryInterface = d.delivery.deliveryName
-		if d.delivery.delivery != nil && d.delivery.delivery.Attrs() != nil {
-			info.DeliveryInterfaceIndex = d.delivery.delivery.Attrs().Index
-		}
-	}
-	if d.routing != nil {
-		info.RoutingMark = d.routing.mark
-		info.RoutingTable = d.routing.table
-		info.RoutingPriority = d.routing.priority
-		info.RoutingSlot = d.routing.slot
-	}
-	return info
 }
 
 // TCDiagnostics returns the effective attachment and delivery state without
@@ -200,10 +173,6 @@ func (d *tcDataPlane) AttachmentStateChanged(localInterface string, sharedInterf
 	return d.attachmentStateChanged(localInterface, sharedInterfaces)
 }
 
-func (d *tcDataPlane) AttachmentDescriptions() []string {
-	return d.attachmentDescriptions()
-}
-
 func (d *tcDataPlane) AttachmentDiagnostics() []core.AttachmentInfo {
 	return d.attachmentDiagnostics()
 }
@@ -222,13 +191,20 @@ type SharedPacketRewriteRuntime interface {
 	Backend() *core.SharedPacketRewriteBackend
 	Reconcile(interfaceNames []string, hostAddresses []netip.Addr) error
 	HealthCheck(interfaceNames []string, hostAddresses []netip.Addr) (bool, error)
-	IsEnabled() bool
-	AttachmentDescriptions() []string
+	State() SharedPacketRewriteState
 	AttachmentDiagnostics() []core.AttachmentInfo
-	BackendClosed() bool
 	IsClosed() bool
-	RequiresRebuild() bool
 	Close() error
+}
+
+// SharedPacketRewriteState is a coherent, allocation-free lifetime snapshot.
+// Enabled describes interception; Closed describes the owner lifetime. A
+// runtime waiting for its first interface is neither enabled nor closed.
+type SharedPacketRewriteState struct {
+	Enabled         bool
+	Closed          bool
+	BackendClosed   bool
+	RequiresRebuild bool
 }
 
 // SharedPacketRewriteHooks are the only application actions requested by the
@@ -276,12 +252,6 @@ func (d *sharedRewriteDataPlane) HealthCheck(interfaceNames []string, hostAddres
 	return d.healthCheck(interfaceNames, hostAddresses)
 }
 
-func (d *sharedRewriteDataPlane) IsEnabled() bool { return d.isEnabled() }
-
-func (d *sharedRewriteDataPlane) AttachmentDescriptions() []string {
-	return d.attachmentDescriptions()
-}
-
 func (d *sharedRewriteDataPlane) AttachmentDiagnostics() []core.AttachmentInfo {
 	return d.attachmentDiagnostics()
 }
@@ -295,27 +265,19 @@ func (d *sharedRewriteDataPlane) IsClosed() bool {
 	return d.closed
 }
 
-func (d *sharedRewriteDataPlane) BackendClosed() bool {
+func (d *sharedRewriteDataPlane) State() SharedPacketRewriteState {
 	if d == nil {
-		return true
+		return SharedPacketRewriteState{Closed: true, BackendClosed: true}
 	}
 	d.access.Lock()
 	defer d.access.Unlock()
-	if d.closed {
-		return true
+	backendClosed, requiresRebuild := d.backendStateLocked()
+	return SharedPacketRewriteState{
+		Enabled:         d.enabled,
+		Closed:          d.closed,
+		BackendClosed:   d.closed || backendClosed,
+		RequiresRebuild: requiresRebuild,
 	}
-	closed, _ := d.backendStateLocked()
-	return closed
-}
-
-func (d *sharedRewriteDataPlane) RequiresRebuild() bool {
-	if d == nil {
-		return false
-	}
-	d.access.Lock()
-	defer d.access.Unlock()
-	_, requiresRebuild := d.backendStateLocked()
-	return requiresRebuild
 }
 
 var _ SharedPacketRewriteRuntime = (*sharedRewriteDataPlane)(nil)

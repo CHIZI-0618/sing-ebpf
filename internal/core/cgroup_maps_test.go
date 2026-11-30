@@ -229,15 +229,36 @@ func TestMapMetadataDistinguishesAssignmentOwnership(t *testing.T) {
 	}
 }
 
-func TestUDPReleasePathDiagnosticsReportsFallback(t *testing.T) {
+func TestCgroupDiagnosticsReportsEffectiveFallback(t *testing.T) {
 	backend := &CgroupBackend{runtime: &cgroupRuntime{
 		enable_udp:                  true,
 		socket_release_supported:    true,
 		udp_release_fallback_reason: "release_notification_program_load_failed",
 	}}
-	observer, reason, program := backend.UDPReleasePathDiagnostics()
-	if observer || reason != "release_notification_program_load_failed" || program != "sb_ebpf_rel" {
-		t.Fatalf("release path = observer=%t reason=%q program=%q", observer, reason, program)
+	state := backend.Diagnostics()
+	if state.Closed || state.UDP.ReleaseObserver || state.UDP.ReleaseFallbackReason != "release_notification_program_load_failed" || state.UDP.ReleaseProgram != "sb_ebpf_rel" {
+		t.Fatalf("release path = %+v", state)
+	}
+}
+
+func TestCgroupDiagnosticsClosedAndMixedAttachments(t *testing.T) {
+	for _, backend := range []*CgroupBackend{nil, {}} {
+		state := backend.Diagnostics()
+		if !state.Closed || state.AttachMode != "disabled" || state.UDPTime != "disabled" || state.UDPStorage != "disabled" {
+			t.Fatalf("closed runtime = %+v", state)
+		}
+	}
+	backend := &CgroupBackend{cgroupPath: "/sys/fs/cgroup/example", runtime: &cgroupRuntime{
+		enable_udp: true, coarse_time_supported: true, sk_storage: true,
+		attached:     [cgroupProgramCount]bool{true, true},
+		attach_modes: [cgroupProgramCount]string{"link_create", "legacy_multi", "legacy_exclusive"},
+	}}
+	state := backend.Diagnostics()
+	if state.Closed || state.Path != backend.cgroupPath || state.AttachMode != "mixed" || state.UDPTime != "coarse" || state.UDPStorage != "socket_storage" {
+		t.Fatalf("effective runtime = %+v", state)
+	}
+	if allocations := testing.AllocsPerRun(100, func() { backend.Diagnostics() }); allocations != 0 {
+		t.Fatalf("snapshot allocations = %g, want zero", allocations)
 	}
 }
 

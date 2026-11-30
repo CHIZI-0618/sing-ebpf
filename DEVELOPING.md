@@ -27,7 +27,7 @@ is always consumer → sing-ebpf.
 | `internal/bpfgen/` | Checked-in little-/big-endian objects, generated Go bindings, and source/object manifest |
 | `internal/core/` | Raw maps/programs/FDs, loaders, capability selection, probes, and low-level lifecycle owners |
 | root package | Public value types, policy compilation, backend façades, flow operations, and capability results |
-| `runtime/` | TC/TCX attachment, routes/rules, veth/sysctl ownership, topology reconciliation, health, and rollback |
+| `runtime/` | TC/TCX attachment, routes/rules, veth/sysctl ownership, topology reconciliation, recovery scheduling, health, and rollback |
 | `testing/checksumoffload/` | Real-NIC checksum and segmentation-offload verification tool |
 
 Raw kernel handles must stay below `internal/core`. Adding a public accessor to
@@ -250,6 +250,15 @@ resources are released; when failures persist, the oldest retained reference
 is evicted at the bound instead of accumulating unbounded state.
 
 ## TC runtime diagnostics
+
+Use `CgroupBackend.Diagnostics` for a coherent cgroup mechanism snapshot and
+`runtime.SharedPacketRewriteRuntime.State` for shared owner state. These replace
+duplicate convenience getters; they do not transfer resource ownership.
+
+Cgroup recovery consumers pass release events to `runtime.UDPRecoveryScheduler`.
+Keep the ring-buffer reader and NAT callbacks in the consumer. Test deadline
+identity, kernel loss, userspace overflow, partial scans, failed scans and reader
+fallback independently. Stop and join the scheduler before closing its backend.
 
 `runtime.TCRuntime.TCDiagnostics` is a request-driven, value-only snapshot of
 the effective TC socket-assignment runtime. It reports the actual TCX/clsact
