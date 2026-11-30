@@ -12,6 +12,47 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestProcessTrackerMetadataAdmissionFailureIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "count process tracker metadata admission failures")
+	root, err := DetectCgroup2Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, dedicated := createIntegrationCgroup(t, root, 171)
+	if !dedicated {
+		t.Skip("cannot create a dedicated cgroup")
+	}
+	moveCurrentProcessToCgroup(t, path, root)
+	metadata, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{Type: CiliumEBPF.Hash, KeySize: 8, ValueSize: 4, MaxEntries: 1, Flags: bpfFlagNoPrealloc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer metadata.Close()
+	if err = metadata.Put(uint64(1), uint32(SocketMetadataSelfBypass)); err != nil {
+		t.Fatal(err)
+	}
+	tracker, err := AttachProcessTracker(ProcessTrackerConfig{EnableTCP: true, MetadataMap: metadata, Default: DecisionPass})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	if err = unix.Connect(fd, &unix.SockaddrInet4{Port: 1, Addr: [4]byte{127, 0, 0, 1}}); err != nil && !errors.Is(err, unix.ECONNREFUSED) {
+		t.Fatal(err)
+	}
+	stats, err := tracker.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.MetadataUpdateFailures != 1 || stats.OwnerUpdateFailures != 0 {
+		t.Fatalf("unexpected process tracker failure counters: %+v", stats)
+	}
+}
+
 // No self-bypass or cgroup interception release hook is present: application
 // socket metadata must be reclaimed by the process tracker itself.
 func TestProcessTrackerPolicySocketReleaseIntegration(t *testing.T) {
@@ -43,6 +84,10 @@ func TestProcessTrackerPolicySocketReleaseIntegration(t *testing.T) {
 			t.Cleanup(func() { _ = metadata.Close() })
 			tracker := &ProcessTracker{owners: owners}
 			t.Cleanup(func() { _ = tracker.Close() })
+			tracker.stats, err = CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{Type: CiliumEBPF.PerCPUArray, KeySize: 4, ValueSize: 8, MaxEntries: processTrackerStatCount})
+			if err != nil {
+				t.Fatal(err)
+			}
 			if policy {
 				tracker.policyUID, err = CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{Type: CiliumEBPF.LPMTrie, KeySize: 8, ValueSize: 1, MaxEntries: 1, Flags: bpfFlagNoPrealloc})
 				if err != nil {
@@ -59,7 +104,7 @@ func TestProcessTrackerPolicySocketReleaseIntegration(t *testing.T) {
 				t.Fatal("process tracker socket-release hook did not attach")
 			}
 			for _, hook := range processTrackerHooks(ProcessTrackerConfig{EnableTCP: true, EnableUDP: true, EnableIPv6: true}) {
-				program, err := newProcessTrackerProgram(hook, owners.FD(), tracker.policyUIDFD(), tracker.metadataFD(), false)
+				program, err := newProcessTrackerProgram(hook, owners.FD(), tracker.stats.FD(), tracker.policyUIDFD(), tracker.metadataFD(), false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -77,6 +122,9 @@ func TestProcessTrackerPolicySocketReleaseIntegration(t *testing.T) {
 						assertProcessTrackerSocketReleased(t, tracker, metadata, family, kind, iteration%2 == 0)
 					}
 				}
+			}
+			if stats, err := tracker.Stats(); err != nil || stats != (ProcessTrackerStats{}) {
+				t.Fatalf("successful publication changed failure counters: %+v, %v", stats, err)
 			}
 		})
 	}

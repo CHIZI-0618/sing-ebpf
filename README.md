@@ -325,9 +325,13 @@ fallback. The tracker's root-cgroup `sock_release`
 hook removes both owner records and any UID policy metadata for the released
 cookie. The consumer's narrower self-bypass release hook cannot clean up sockets
 created by applications outside its cgroup. When the tracker release hook is
-unavailable, both maps retain bounded LRU fallback, so occupancy can remain high
-after sockets close. Its capability probe is multi-only and does not displace an
-existing cgroup owner.
+unavailable, the owner cache retains bounded LRU fallback. The shared metadata
+map is a non-evicting `HASH`; its lifecycle follows socket-release coverage and
+the consumer's unregister/reclamation path. It must not be treated as an LRU
+cache. `ProcessTracker.Stats()` reports owner and policy-metadata publication
+failures separately, using per-CPU counters updated only after a failed map
+update. Its capability probe is multi-only and does not displace an existing
+cgroup owner.
 Raw-IP shared links mark the source MAC as unavailable rather than publishing a
 synthetic address. Source MAC policy therefore requires Ethernet framing.
 
@@ -442,11 +446,29 @@ same interface.
 | Group | Map types | Purpose |
 | --- | --- | --- |
 | control | `ARRAY` | Enable state, path flags, listener port, and delivery interface identity. |
-| sockets and assignments | `SOCKMAP` (optional), `LRU_HASH`, `SK_STORAGE` (optional) | Preferred TCP listener fallback, original-flow metadata, local self-bypass cookies, and socket-local self-bypass lifetime state. Legacy TCP lookup does not use SOCKMAP; `SK_STORAGE` is capability-selected and has no fixed occupancy limit. |
+| sockets and assignments | `SOCKMAP` (optional), `HASH`, `LRU_HASH`, `SK_STORAGE` (optional) | Preferred TCP listener fallback, original-flow metadata, local self-bypass cookies, process-owner cache, and socket-local self-bypass lifetime state. Legacy TCP lookup does not use SOCKMAP; `SK_STORAGE` is capability-selected and has no fixed occupancy limit. |
 | local cgroup UDP state | `HASH`/`LRU_HASH`, `LRU_HASH` | Redirect/token maps use preallocated `HASH` with socket-release cleanup, or bounded `LRU_HASH` without it; peer state follows the same capability and flow state is always bounded. |
 | prefix policy | `LPM_TRIE` | UID ranges, source CIDRs, and destination bypass CIDRs. |
 | exact policy | `HASH` | Host addresses and shared source MAC policy. |
 | packet rewrite scratch | `PERCPU_ARRAY` | Per-CPU scratch and counters used only by shared `packet_rewrite`. |
+
+Runtime map diagnostics use owner metadata rather than map names. They report
+`allocation_mode` (`dynamic`, `preallocated`, `kernel_managed`, or
+`not_applicable`) separately from occupancy and eviction semantics. Dynamic
+allocation does not imply that a full map can evict entries. Non-enumerable
+maps report `occupancy_reason`; socket-local storage follows socket lifetime
+and cannot supply an enumerable entry count. Deep inspection of shared socket
+metadata also groups entries by self-bypass, policy, combined, zero, or unknown
+flags during the existing enumeration. Live-map enumeration is not an atomic
+snapshot; entries may disappear while their values are being read.
+
+`TCBackend.Stats()` separates return flow misses, network-generation mismatches,
+fragment misses, and expired fragments. `ReturnLookupFailures` is their sum,
+not an additional failure class. These counters are cumulative and do not
+measure a packet loss rate without a comparable observation window.
+`SelfBypass.Diagnostics().FallbackAttempts` lists rejected candidates in
+selection order, with bounded details. A fallback record does not by itself
+mean that the selected path is unhealthy.
 
 ### LPM trie kernel safety
 

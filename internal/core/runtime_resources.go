@@ -117,7 +117,7 @@ func (b *SelfBypass) RuntimeResources() (r RuntimeResources) {
 	b.access.RLock()
 	defer b.access.RUnlock()
 	r.add(b.programs, map[string]*CiliumEBPF.Map{"sockets": b.sockets, "storage": b.storage}, map[string]mapMetadata{
-		"sockets": {category: MapCategoryRuntime, admissionCritical: true},
+		"sockets": {category: MapCategoryRuntime, admissionCritical: true, valueKind: mapValueSocketMetadata},
 		"storage": {category: MapCategoryRuntime},
 	})
 	return
@@ -128,10 +128,14 @@ func (b *ProcessTracker) RuntimeResources() (r RuntimeResources) {
 	}
 	b.access.RLock()
 	defer b.access.RUnlock()
-	r.add(b.programs, map[string]*CiliumEBPF.Map{"owners": b.owners, "policy": b.policyUID, "metadata": b.metadata}, map[string]mapMetadata{
-		"owners":   {category: MapCategoryRuntime, evictionMode: mapEvictionLRUSafeCache},
-		"policy":   {category: MapCategoryConfiguredPolicy},
-		"metadata": {category: MapCategoryRuntime, evictionMode: mapEvictionLRUSafeCache},
+	r.add(b.programs, map[string]*CiliumEBPF.Map{"owners": b.owners, "stats": b.stats, "policy": b.policyUID, "metadata": b.metadata}, map[string]mapMetadata{
+		"owners": {category: MapCategoryRuntime, evictionMode: mapEvictionLRUSafeCache},
+		"stats":  {category: MapCategoryRuntime},
+		"policy": {category: MapCategoryConfiguredPolicy},
+		// MetadataMap is the non-evicting, admission-critical SelfBypass map.
+		// Publishing the same semantics from both owners keeps a shared resource
+		// from becoming an artificial diagnostics conflict.
+		"metadata": {category: MapCategoryRuntime, admissionCritical: true, valueKind: mapValueSocketMetadata},
 	})
 	return
 }

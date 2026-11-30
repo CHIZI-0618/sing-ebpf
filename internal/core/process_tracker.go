@@ -17,6 +17,12 @@ const (
 	compactProcessSocketOwnerCapacity = 8192
 )
 
+const (
+	processTrackerStatOwnerUpdateFailure uint32 = iota
+	processTrackerStatMetadataUpdateFailure
+	processTrackerStatCount
+)
+
 func processSocketOwnerMapCapacity(platform string) uint32 {
 	if platform == "android" {
 		return compactProcessSocketOwnerCapacity
@@ -43,6 +49,14 @@ type ProcessSocketOwner struct {
 	UserID    uint32
 }
 
+// ProcessTrackerStats contains failures observed while publishing socket
+// ownership and optional policy metadata. Counters are cumulative for the
+// lifetime of the tracker and are summed across CPUs.
+type ProcessTrackerStats struct {
+	OwnerUpdateFailures    uint64
+	MetadataUpdateFailures uint64
+}
+
 type processTrackerHook struct {
 	hookName          string
 	kernelProgramName string
@@ -55,6 +69,7 @@ type processTrackerHook struct {
 type ProcessTracker struct {
 	access              sync.RWMutex
 	owners              *CiliumEBPF.Map
+	stats               *CiliumEBPF.Map
 	policyUID           *CiliumEBPF.Map
 	metadata            *CiliumEBPF.Map
 	policyDefaultBypass bool
@@ -82,16 +97,30 @@ func AttachProcessTracker(config ProcessTrackerConfig) (*ProcessTracker, error) 
 	if err != nil {
 		return nil, E.Cause(explainBPFPermissionError(err, memlockErr), "create eBPF process owner map")
 	}
+	stats, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{
+		Name:       "sb_proc_stats",
+		Type:       CiliumEBPF.PerCPUArray,
+		KeySize:    4,
+		ValueSize:  8,
+		MaxEntries: processTrackerStatCount,
+	})
+	if err != nil {
+		_ = owners.Close()
+		return nil, E.Cause(explainBPFPermissionError(err, memlockErr), "create eBPF process tracker stats map")
+	}
 	uidEntries, defaultBypass, err := compileUIDDecisions(config.UIDDecisions, config.Default)
 	if err != nil {
+		_ = stats.Close()
 		_ = owners.Close()
 		return nil, err
 	}
 	tracker := &ProcessTracker{
 		owners: owners,
+		stats:  stats,
 	}
 	if len(uidEntries) > 0 || defaultBypass {
 		if err = checkLPMTriePolicyCompatibility("eBPF process UID policy", len(uidEntries)); err != nil {
+			_ = stats.Close()
 			_ = owners.Close()
 			return nil, err
 		}
@@ -104,16 +133,19 @@ func AttachProcessTracker(config ProcessTrackerConfig) (*ProcessTracker, error) 
 			Flags:      bpfFlagNoPrealloc,
 		})
 		if mapErr != nil {
+			_ = stats.Close()
 			_ = owners.Close()
 			return nil, E.Cause(mapErr, "create eBPF process UID policy map")
 		}
 		if mapErr = populateUIDPolicyMap(uidPolicy, uidEntries); mapErr != nil {
 			_ = uidPolicy.Close()
+			_ = stats.Close()
 			_ = owners.Close()
 			return nil, E.Cause(mapErr, "populate eBPF process UID policy map")
 		}
 		if config.MetadataMap == nil {
 			_ = uidPolicy.Close()
+			_ = stats.Close()
 			_ = owners.Close()
 			return nil, E.New("eBPF socket metadata map is unavailable")
 		}
@@ -125,7 +157,7 @@ func AttachProcessTracker(config ProcessTrackerConfig) (*ProcessTracker, error) 
 	// Appending it first also keeps cleanup attached until all writers detach.
 	tracker.attachReleaseCleanup(cgroupPath)
 	for _, hook := range processTrackerHooks(config) {
-		program, loadErr := newProcessTrackerProgram(hook, owners.FD(), tracker.policyUIDFD(), tracker.metadataFD(), tracker.policyDefaultBypass)
+		program, loadErr := newProcessTrackerProgram(hook, owners.FD(), stats.FD(), tracker.policyUIDFD(), tracker.metadataFD(), tracker.policyDefaultBypass)
 		if loadErr != nil {
 			return rollbackProcessTracker(tracker, loadErr)
 		}
@@ -182,7 +214,8 @@ func rollbackProcessTracker(tracker *ProcessTracker, startupErr error) (*Process
 // attachReleaseCleanup removes both ownership and optional UID policy metadata
 // as soon as the socket dies. The consumer's self-bypass release hook may cover
 // only its own cgroup, while our writers observe sockets across the root cgroup.
-// Both maps retain LRU fallback when sock_release cannot be loaded or attached.
+// The owner cache retains LRU fallback when sock_release is unavailable. The
+// shared metadata map remains non-evicting and follows SelfBypass reclamation.
 func (t *ProcessTracker) attachReleaseCleanup(cgroupPath string) {
 	program, err := newProcessTrackerReleaseProgram(t.owners.FD(), t.metadataFD())
 	if err != nil {
@@ -219,13 +252,13 @@ func processTrackerHooks(config ProcessTrackerConfig) []processTrackerHook {
 	return hooks
 }
 
-func newProcessTrackerProgram(hook processTrackerHook, ownerMapFD, policyUIDMapFD, metadataMapFD int, defaultBypass bool) (*CiliumEBPF.Program, error) {
+func newProcessTrackerProgram(hook processTrackerHook, ownerMapFD, statsMapFD, policyUIDMapFD, metadataMapFD int, defaultBypass bool) (*CiliumEBPF.Program, error) {
 	program, err := CiliumEBPF.NewProgram(&CiliumEBPF.ProgramSpec{
 		Name:         hook.kernelProgramName,
 		Type:         CiliumEBPF.CGroupSockAddr,
 		AttachType:   hook.attachType,
 		License:      "GPL",
-		Instructions: processTrackerInstructions(ownerMapFD, policyUIDMapFD, metadataMapFD, defaultBypass),
+		Instructions: processTrackerInstructions(ownerMapFD, statsMapFD, policyUIDMapFD, metadataMapFD, defaultBypass),
 	})
 	if err != nil {
 		return nil, E.Cause(err, "load eBPF process tracker ", hook.hookName, " hook")
@@ -251,7 +284,7 @@ func processTrackerReleaseInstructions(ownerMapFD, metadataMapFD int) asm.Instru
 	return socketCookieDeleteInstructions(ownerMapFD, metadataMapFD)
 }
 
-func processTrackerInstructions(ownerMapFD, policyUIDMapFD, metadataMapFD int, defaultBypass bool) asm.Instructions {
+func processTrackerInstructions(ownerMapFD, statsMapFD, policyUIDMapFD, metadataMapFD int, defaultBypass bool) asm.Instructions {
 	instructions := asm.Instructions{
 		asm.FnGetSocketCookie.Call(),
 		asm.JEq.Imm(asm.R0, 0, "allow"),
@@ -281,8 +314,9 @@ func processTrackerInstructions(ownerMapFD, policyUIDMapFD, metadataMapFD int, d
 		asm.Add.Imm(asm.R3, -16),
 		asm.Mov.Imm(asm.R4, 0),
 		asm.FnMapUpdateElem.Call(),
-		asm.Ja.Label("policy"),
+		asm.JEq.Imm(asm.R0, 0, "policy"),
 	}
+	instructions = append(instructions, processTrackerIncrementStatInstructions(statsMapFD, processTrackerStatOwnerUpdateFailure, "owner_update_failure", "policy")...)
 	if policyUIDMapFD < 0 || metadataMapFD < 0 {
 		instructions = append(instructions,
 			asm.Mov.Reg(asm.R0, asm.R0).WithSymbol("policy"),
@@ -327,10 +361,29 @@ func processTrackerInstructions(ownerMapFD, policyUIDMapFD, metadataMapFD int, d
 		asm.Add.Imm(asm.R3, -28),
 		asm.Mov.Imm(asm.R4, 0),
 		asm.FnMapUpdateElem.Call(),
+		asm.JEq.Imm(asm.R0, 0, "allow"),
+	)
+	instructions = append(instructions, processTrackerIncrementStatInstructions(statsMapFD, processTrackerStatMetadataUpdateFailure, "metadata_update_failure", "allow")...)
+	instructions = append(instructions,
 		asm.Mov.Imm(asm.R0, 1).WithSymbol("allow"),
 		asm.Return(),
 	)
 	return instructions
+}
+
+func processTrackerIncrementStatInstructions(statsMapFD int, index uint32, symbol, next string) asm.Instructions {
+	return asm.Instructions{
+		asm.StoreImm(asm.RFP, -32, int64(index), asm.Word).WithSymbol(symbol),
+		asm.LoadMapPtr(asm.R1, statsMapFD),
+		asm.Mov.Reg(asm.R2, asm.RFP),
+		asm.Add.Imm(asm.R2, -32),
+		asm.FnMapLookupElem.Call(),
+		asm.JEq.Imm(asm.R0, 0, next),
+		asm.LoadMem(asm.R1, asm.R0, 0, asm.DWord),
+		asm.Add.Imm(asm.R1, 1),
+		asm.StoreMem(asm.R0, 0, asm.R1, asm.DWord),
+		asm.Ja.Label(next),
+	}
 }
 
 func processTrackerPolicyMetadata(defaultBypass bool, matched bool) int32 {
@@ -370,6 +423,39 @@ func (t *ProcessTracker) LookupOwner(socketCookie uint64) (ProcessSocketOwner, e
 	return owner, nil
 }
 
+// Stats reads failure counters on demand. It never runs from a background
+// worker and does not enumerate any runtime map.
+func (t *ProcessTracker) Stats() (ProcessTrackerStats, error) {
+	if t == nil {
+		return ProcessTrackerStats{}, errBackendClosed
+	}
+	t.access.RLock()
+	defer t.access.RUnlock()
+	if t.stats == nil {
+		return ProcessTrackerStats{}, errBackendClosed
+	}
+	read := func(index uint32) (uint64, error) {
+		var perCPU []uint64
+		if err := t.stats.Lookup(&index, &perCPU); err != nil {
+			return 0, err
+		}
+		var total uint64
+		for _, value := range perCPU {
+			total += value
+		}
+		return total, nil
+	}
+	var stats ProcessTrackerStats
+	var err error
+	if stats.OwnerUpdateFailures, err = read(processTrackerStatOwnerUpdateFailure); err != nil {
+		return ProcessTrackerStats{}, err
+	}
+	if stats.MetadataUpdateFailures, err = read(processTrackerStatMetadataUpdateFailure); err != nil {
+		return ProcessTrackerStats{}, err
+	}
+	return stats, nil
+}
+
 func (t *ProcessTracker) Close() error {
 	if t == nil {
 		return nil
@@ -404,6 +490,10 @@ func (t *ProcessTracker) Close() error {
 		closeErr = E.Errors(closeErr, t.owners.Close())
 		t.owners = nil
 	}
+	if t.stats != nil {
+		closeErr = E.Errors(closeErr, t.stats.Close())
+		t.stats = nil
+	}
 	if t.policyUID != nil {
 		closeErr = E.Errors(closeErr, t.policyUID.Close())
 		t.policyUID = nil
@@ -417,7 +507,7 @@ func (t *ProcessTracker) IsClosed() bool {
 	}
 	t.access.RLock()
 	defer t.access.RUnlock()
-	return t.owners == nil && t.policyUID == nil && lenOpenCgroupProgramLinks(t.links) == 0
+	return t.owners == nil && t.stats == nil && t.policyUID == nil && lenOpenCgroupProgramLinks(t.links) == 0
 }
 
 func lenOpenCgroupProgramLinks(links []cgroupProgramLink) int {

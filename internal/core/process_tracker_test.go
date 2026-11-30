@@ -61,7 +61,7 @@ func TestProcessTrackerHooks(t *testing.T) {
 }
 
 func TestProcessTrackerInstructions(t *testing.T) {
-	instructions := processTrackerInstructions(1, -1, -1, false)
+	instructions := processTrackerInstructions(1, 2, -1, -1, false)
 	if len(instructions) == 0 {
 		t.Fatal("empty process tracker instructions")
 	}
@@ -71,7 +71,7 @@ func TestProcessTrackerInstructions(t *testing.T) {
 }
 
 func TestProcessTrackerUIDUsesClassicNetworkByteOrder(t *testing.T) {
-	instructions := processTrackerInstructions(1, 2, 3, false)
+	instructions := processTrackerInstructions(1, 2, 3, 4, false)
 	var conversions int
 	for _, instruction := range instructions {
 		if instruction.OpCode == asm.BSwap(asm.R0, asm.Word).OpCode {
@@ -88,6 +88,27 @@ func TestProcessTrackerUIDUsesClassicNetworkByteOrder(t *testing.T) {
 		if err := instructions.Marshal(new(bytes.Buffer), order); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestProcessTrackerInstructionsCountOnlyUpdateFailures(t *testing.T) {
+	instructions := processTrackerInstructions(1, 2, 3, 4, false)
+	var updates, counterLookups int
+	for _, instruction := range instructions {
+		if !instruction.IsBuiltinCall() {
+			continue
+		}
+		switch asm.BuiltinFunc(instruction.Constant) {
+		case asm.FnMapUpdateElem:
+			updates++
+		case asm.FnMapLookupElem:
+			counterLookups++
+		}
+	}
+	// Owner and metadata updates each have one failure-only counter lookup;
+	// the remaining lookups read owner, metadata and UID policy state.
+	if updates != 2 || counterLookups != 5 {
+		t.Fatalf("unexpected helper calls: updates=%d lookups=%d", updates, counterLookups)
 	}
 }
 

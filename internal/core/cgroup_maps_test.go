@@ -7,6 +7,7 @@ import (
 	"testing"
 	"unsafe"
 
+	CiliumEBPF "github.com/cilium/ebpf"
 	"golang.org/x/sys/unix"
 )
 
@@ -158,6 +159,47 @@ func TestMapOccupancyStatusIgnoresNonApplicableMaps(t *testing.T) {
 	})
 	if status != "degraded" {
 		t.Fatalf("map occupancy status = %q, want degraded after recovery failure", status)
+	}
+}
+
+func TestSocketMetadataEntryKinds(t *testing.T) {
+	for _, testCase := range []struct {
+		value uint32
+		want  string
+	}{
+		{0, "zero_value"},
+		{SocketMetadataSelfBypass, "self_bypass"},
+		{SocketMetadataPolicyBypass, "policy_bypass"},
+		{SocketMetadataPolicyIntercept, "policy_intercept"},
+		{SocketMetadataSelfBypass | SocketMetadataPolicyBypass, "combined"},
+		{1 << 31, "unknown_flags"},
+	} {
+		if got := socketMetadataEntryKind(testCase.value); got != testCase.want {
+			t.Fatalf("socketMetadataEntryKind(%#x)=%q, want %q", testCase.value, got, testCase.want)
+		}
+	}
+}
+
+func TestMapAllocationAndOccupancySemantics(t *testing.T) {
+	for _, testCase := range []struct {
+		info       CiliumEBPF.MapInfo
+		allocation string
+		reason     string
+	}{
+		{CiliumEBPF.MapInfo{Type: CiliumEBPF.Hash}, "preallocated", ""},
+		{CiliumEBPF.MapInfo{Type: CiliumEBPF.Hash, Flags: bpfFlagNoPrealloc}, "dynamic", ""},
+		{CiliumEBPF.MapInfo{Type: CiliumEBPF.SkStorage}, "kernel_managed", "socket_lifetime_managed"},
+		{CiliumEBPF.MapInfo{Type: CiliumEBPF.SockMap}, "not_applicable", "socket_registry_not_enumerable"},
+		{CiliumEBPF.MapInfo{Type: CiliumEBPF.PerCPUArray}, "preallocated", "fixed_index_map"},
+	} {
+		if got := mapAllocationMode(&testCase.info); got != testCase.allocation {
+			t.Errorf("mapAllocationMode(%s)=%q, want %q", testCase.info.Type, got, testCase.allocation)
+		}
+		if testCase.reason != "" {
+			if got := mapOccupancyReason(testCase.info.Type); got != testCase.reason {
+				t.Errorf("mapOccupancyReason(%s)=%q, want %q", testCase.info.Type, got, testCase.reason)
+			}
+		}
 	}
 }
 

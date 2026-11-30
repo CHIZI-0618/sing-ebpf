@@ -142,6 +142,17 @@ func loadProcessTrackerProbeObject(plan kernelProbePlan) (string, error) {
 		return "Loads the process-tracking hooks without attaching them.", err
 	}
 	defer owners.Close()
+	stats, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{
+		Name:       "sb_pr_st_probe",
+		Type:       CiliumEBPF.PerCPUArray,
+		KeySize:    4,
+		ValueSize:  8,
+		MaxEntries: processTrackerStatCount,
+	})
+	if err != nil {
+		return "Loads the process-tracking hooks without attaching them.", err
+	}
+	defer stats.Close()
 	config := ProcessTrackerConfig{
 		EnableTCP:  plan.enableTCP,
 		EnableUDP:  plan.enableUDP,
@@ -156,7 +167,7 @@ func loadProcessTrackerProbeObject(plan kernelProbePlan) (string, error) {
 		return closeErr
 	}
 	for _, hook := range processTrackerHooks(config) {
-		program, loadErr := newProcessTrackerProgram(hook, owners.FD(), -1, -1, false)
+		program, loadErr := newProcessTrackerProgram(hook, owners.FD(), stats.FD(), -1, -1, false)
 		if loadErr != nil {
 			return "Loads the process-tracking hooks without attaching them.", errors.Join(loadErr, closePrograms())
 		}

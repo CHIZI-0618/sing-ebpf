@@ -76,3 +76,50 @@ func TestCountMapKeysEmptyMap(t *testing.T) {
 		t.Fatalf("countMapKeys = %d, %v; want 0, nil", count, err)
 	}
 }
+
+func TestInspectSocketMetadataBreakdown(t *testing.T) {
+	requireEBPFIntegration(t, "inspect socket metadata values")
+	m, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{
+		Name:       "sb_meta_test",
+		Type:       CiliumEBPF.Hash,
+		KeySize:    8,
+		ValueSize:  4,
+		MaxEntries: 8,
+		Flags:      bpfFlagNoPrealloc,
+	})
+	if err != nil {
+		t.Fatalf("create map: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	values := []uint32{
+		SocketMetadataSelfBypass,
+		SocketMetadataPolicyBypass,
+		SocketMetadataSelfBypass | SocketMetadataPolicyIntercept,
+		1 << 31,
+	}
+	for index, value := range values {
+		if err = m.Put(uint64(index+1), value); err != nil {
+			t.Fatalf("put metadata %d: %v", index, err)
+		}
+	}
+	info, err := m.Info()
+	if err != nil {
+		t.Fatalf("map info: %v", err)
+	}
+	item := inspectMapOccupancy(m, 0, info, mapMetadata{
+		category: MapCategoryRuntime, admissionCritical: true, valueKind: mapValueSocketMetadata,
+	})
+	if item.Entries != 4 || item.AllocationMode != "dynamic" || len(item.EntryBreakdown) != 4 {
+		t.Fatalf("socket metadata occupancy = %+v", item)
+	}
+	want := map[string]uint32{"combined": 1, "policy_bypass": 1, "self_bypass": 1, "unknown_flags": 1}
+	for _, group := range item.EntryBreakdown {
+		if want[group.Kind] != group.Entries {
+			t.Fatalf("entry group %+v, want %d", group, want[group.Kind])
+		}
+		delete(want, group.Kind)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing entry groups: %+v", want)
+	}
+}

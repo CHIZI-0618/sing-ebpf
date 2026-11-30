@@ -20,6 +20,24 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestSelfBypassFallbackAttemptsAreBoundedSnapshots(t *testing.T) {
+	bypass := &SelfBypass{}
+	for range maxSelfBypassFallbackAttempts + 2 {
+		bypass.recordFallbackAttemptLocked("cgroup_addr", "attach", "unavailable", errors.New(string(make([]byte, 512))))
+	}
+	diagnostics := bypass.Diagnostics()
+	if len(diagnostics.FallbackAttempts) != maxSelfBypassFallbackAttempts {
+		t.Fatalf("unbounded attempts: %d", len(diagnostics.FallbackAttempts))
+	}
+	if len(diagnostics.FallbackAttempts[0].Detail) > maxSelfBypassFallbackDetail+3 {
+		t.Fatal("unbounded failure detail")
+	}
+	diagnostics.FallbackAttempts[0].Reason = "changed"
+	if bypass.Diagnostics().FallbackAttempts[0].Reason != "unavailable" {
+		t.Fatal("diagnostics mutated fallback history")
+	}
+}
+
 func TestProcessCgroupExclusive(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "cgroup.procs")

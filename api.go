@@ -43,8 +43,10 @@ type (
 	SelfBypassCgroupConfig         = core.SelfBypassCgroupConfig
 	SelfBypassMode                 = core.SelfBypassMode
 	SelfBypassDiagnostics          = core.SelfBypassDiagnostics
+	SelfBypassFallbackAttempt      = core.SelfBypassFallbackAttempt
 	SocketRegistration             = core.SocketRegistration
 	ProcessSocketOwner             = core.ProcessSocketOwner
+	ProcessTrackerStats            = core.ProcessTrackerStats
 	ProcessTracker                 = core.ProcessTracker
 	LocalRouteSet                  = core.LocalRouteSet
 	KernelProbeMode                = core.KernelProbeMode
@@ -59,6 +61,7 @@ type (
 	RuntimeResources               = core.RuntimeResources
 	MapCategory                    = core.MapCategory
 	MapOccupancy                   = core.MapOccupancy
+	MapEntryCount                  = core.MapEntryCount
 	MapOccupancyReport             = core.MapOccupancyReport
 	UDPStateDiagnostics            = core.UDPStateDiagnostics
 	UDPReleaseEvent                = core.UDPReleaseEvent
