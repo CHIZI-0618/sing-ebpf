@@ -267,17 +267,24 @@ int sing_ebpf_tc_isolated_return(struct __sk_buff *skb) {
     struct sb_tc_return_value *entry;
     if (fragment.state == 2U) {
         entry = map_lookup(&tc_return_frag, &fragment_key);
-        if (entry != 0 && now - entry->last_seen_ns > 2000000000ULL) entry = 0;
+        if (entry == 0) {
+            increment_stat(SB_TC_STAT_RETURN_FRAGMENT_MISSING);
+            return TC_ACT_SHOT;
+        }
+        if (now - entry->last_seen_ns > 2000000000ULL) {
+            increment_stat(SB_TC_STAT_RETURN_FRAGMENT_EXPIRED);
+            return TC_ACT_SHOT;
+        }
     } else {
         entry = map_lookup(&tc_return, &flow);
-    }
-    if (entry == 0) {
-        increment_stat(SB_TC_STAT_RETURN_LOOKUP_FAILURE);
-        return TC_ACT_SHOT;
+        if (entry == 0) {
+            increment_stat(SB_TC_STAT_RETURN_FLOW_MISSING);
+            return TC_ACT_SHOT;
+        }
     }
     if ((entry->network_generation & SB_TC_RETURN_NETWORK_MASK) !=
         (control->network_generation & SB_TC_RETURN_NETWORK_MASK)) {
-        increment_stat(SB_TC_STAT_RETURN_LOOKUP_FAILURE);
+        increment_stat(SB_TC_STAT_RETURN_GENERATION_MISMATCH);
         return TC_ACT_SHOT;
     }
     struct sb_tc_return_value value = *entry;

@@ -438,6 +438,63 @@ func TestSharedPacketRewriteFragmentPolicyIntegration(t *testing.T) {
 
 // The shared return path grows and shrinks headroom before bpf_redirect; the
 // reply must still leave byte-identical apart from the rewritten MACs.
+func TestTCIsolatedReturnFailureClassificationIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "classify isolated TC return lookup failures")
+	requireTCSocketAssignment(t)
+	policy, err := CompileActionPolicy(ActionPolicy{Shared: ActionScope{Default: DecisionIntercept}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []string{"flow_missing", "generation_mismatch", "fragment_missing", "fragment_expired"} {
+		t.Run(reason, func(t *testing.T) {
+			backend, err := PrepareTC(TCConfig{DeliveryInterface: 1, ListenerPort: 65532, EnableShared: true, EnableIPv4: true, EnableTCP: true, Policy: policy})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = backend.Close() })
+			if err = backend.Enable(); err != nil {
+				t.Fatal(err)
+			}
+			client, server := netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("203.0.113.10")
+			reply := testIPv4TCPPacket(server, client, 443, 53000)
+			key, err := makeTCAssignKey(ProtocolTCP, netip.AddrPortFrom(server, 443), netip.AddrPortFrom(client, 53000), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch reason {
+			case "generation_mismatch":
+				if err = backend.runtime.maps["tc_return"].Put(key, tcReturnValue{NetworkGeneration: backend.control.NetworkGeneration + 1}); err != nil {
+					t.Fatal(err)
+				}
+			case "fragment_missing", "fragment_expired":
+				binary.BigEndian.PutUint16(reply[18:20], 0x1234)
+				binary.BigEndian.PutUint16(reply[20:22], 1)
+				key.SourcePort, key.DestinationPort = 0, 0
+				key.InterfaceIndex = 0x1234
+				if reason == "fragment_expired" {
+					if err = backend.runtime.maps["tc_return_frag"].Put(key, tcReturnValue{LastSeenNS: 1, NetworkGeneration: backend.control.NetworkGeneration}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if action, _ := runTCProgram(t, backend.runtime.programs[tcProgramIsolatedReturn], reply); action != testTCActShot {
+				t.Fatalf("invalid reply action = %d, want drop", action)
+			}
+			stats, err := backend.Stats()
+			if err != nil {
+				t.Fatal(err)
+			}
+			classified := map[string]uint64{
+				"flow_missing": stats.ReturnFlowMissing, "generation_mismatch": stats.ReturnGenerationMismatch,
+				"fragment_missing": stats.ReturnFragmentMissing, "fragment_expired": stats.ReturnFragmentExpired,
+			}
+			if classified[reason] != 1 || stats.ReturnLookupFailures != 1 {
+				t.Fatalf("return failure classified incorrectly: %+v", stats)
+			}
+		})
+	}
+}
+
 func TestTCIsolatedSharedReturnIntegration(t *testing.T) {
 	requireEBPFIntegration(t, "run the isolated return program on a shared reply")
 	requireTCSocketAssignment(t)

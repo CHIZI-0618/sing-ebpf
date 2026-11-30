@@ -45,7 +45,10 @@ const (
 	tcStatSharedFragmentPass
 	tcStatReturnUpdateFailure
 	tcStatReturnConflict
-	tcStatReturnLookupFailure
+	tcStatReturnFlowMissing
+	tcStatReturnGenerationMismatch
+	tcStatReturnFragmentMissing
+	tcStatReturnFragmentExpired
 	tcStatCount
 )
 
@@ -60,7 +63,13 @@ type TCStats struct {
 	SharedFragmentPasses     uint64
 	ReturnUpdateFailures     uint64
 	ReturnConflicts          uint64
-	ReturnLookupFailures     uint64
+	ReturnFlowMissing        uint64
+	ReturnGenerationMismatch uint64
+	ReturnFragmentMissing    uint64
+	ReturnFragmentExpired    uint64
+	// ReturnLookupFailures is the compatibility aggregate of all classified
+	// return lookup failures above.
+	ReturnLookupFailures uint64
 }
 
 // DefaultTCRoutingMark is used only by standalone backend tests and callers
@@ -812,9 +821,19 @@ func (b *TCBackend) Stats() (TCStats, error) {
 	if stats.ReturnConflicts, err = read(tcStatReturnConflict); err != nil {
 		return TCStats{}, err
 	}
-	if stats.ReturnLookupFailures, err = read(tcStatReturnLookupFailure); err != nil {
+	if stats.ReturnFlowMissing, err = read(tcStatReturnFlowMissing); err != nil {
 		return TCStats{}, err
 	}
+	if stats.ReturnGenerationMismatch, err = read(tcStatReturnGenerationMismatch); err != nil {
+		return TCStats{}, err
+	}
+	if stats.ReturnFragmentMissing, err = read(tcStatReturnFragmentMissing); err != nil {
+		return TCStats{}, err
+	}
+	if stats.ReturnFragmentExpired, err = read(tcStatReturnFragmentExpired); err != nil {
+		return TCStats{}, err
+	}
+	stats.ReturnLookupFailures = stats.ReturnFlowMissing + stats.ReturnGenerationMismatch + stats.ReturnFragmentMissing + stats.ReturnFragmentExpired
 	return stats, nil
 }
 

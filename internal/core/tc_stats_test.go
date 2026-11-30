@@ -29,6 +29,20 @@ func TestTCStatsSumsPerCPUCounters(t *testing.T) {
 	if err := statsMap.Put(tcStatLocalFragmentPass, fragmentPerCPU); err != nil {
 		t.Fatalf("seed TC fragment stats map: %v", err)
 	}
+	returnMissingPerCPU := make([]uint64, CiliumEBPF.MustPossibleCPU())
+	returnMissingPerCPU[0] = 11
+	if err := statsMap.Put(tcStatReturnFlowMissing, returnMissingPerCPU); err != nil {
+		t.Fatalf("seed TC return flow missing stats map: %v", err)
+	}
+	if err := statsMap.Put(tcStatReturnGenerationMismatch, perCPU); err != nil {
+		t.Fatalf("seed TC return generation stats map: %v", err)
+	}
+	if err := statsMap.Put(tcStatReturnFragmentMissing, fragmentPerCPU); err != nil {
+		t.Fatalf("seed TC return fragment missing stats map: %v", err)
+	}
+	if err := statsMap.Put(tcStatReturnFragmentExpired, perCPU); err != nil {
+		t.Fatalf("seed TC return fragment expired stats map: %v", err)
+	}
 	if len(perCPU) > 1 {
 		perCPU[1] = 3
 		if err := statsMap.Put(tcStatSKAssignFailure, perCPU); err != nil {
@@ -49,6 +63,13 @@ func TestTCStatsSumsPerCPUCounters(t *testing.T) {
 	}
 	if stats.LocalFragmentPasses != 7 {
 		t.Fatalf("LocalFragmentPasses = %d, want 7", stats.LocalFragmentPasses)
+	}
+	if stats.ReturnFlowMissing != 11 || stats.ReturnGenerationMismatch != 2 ||
+		stats.ReturnFragmentMissing != 7 || stats.ReturnFragmentExpired != 2 {
+		t.Fatalf("unexpected classified return failures: %+v", stats)
+	}
+	if stats.ReturnLookupFailures != 22 {
+		t.Fatalf("ReturnLookupFailures = %d, want 22", stats.ReturnLookupFailures)
 	}
 	if stats.SocketLookupFailures != 0 || stats.AssignmentUpdateFailures != 0 ||
 		stats.SharedFragmentPasses != 0 {
