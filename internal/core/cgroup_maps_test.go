@@ -137,6 +137,9 @@ func TestKernelObjectNameLimit(t *testing.T) {
 }
 
 func TestMapOccupancyStatusIgnoresNonApplicableMaps(t *testing.T) {
+	if got := mapOccupancyStatus([]MapOccupancy{{Pressure: "unavailable"}, {Pressure: "warning"}}); got != "unknown" {
+		t.Fatalf("warning hid incomplete collection: %s", got)
+	}
 	status := mapOccupancyStatus([]MapOccupancy{
 		{Pressure: "not_applicable", Supported: false},
 		{Pressure: "configured", Supported: true},

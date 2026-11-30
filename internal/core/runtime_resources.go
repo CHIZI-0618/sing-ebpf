@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -141,6 +142,15 @@ func (b *ProcessTracker) RuntimeResources() (r RuntimeResources) {
 }
 
 func InspectRuntimeResources(owners ...RuntimeResources) RuntimeState {
+	return InspectRuntimeResourcesContext(context.Background(), owners...)
+}
+
+// InspectRuntimeResourcesContext bounds one request across all maps. A live
+// traversal is an observation, not an atomic snapshot of concurrent writers.
+func InspectRuntimeResourcesContext(ctx context.Context, owners ...RuntimeResources) RuntimeState {
+	ctx, cancel := context.WithTimeout(ctx, mapInspectionTimeout)
+	defer cancel()
+	budget := newMapInspectionBudget(ctx)
 	var resources RuntimeResources
 	for _, owner := range owners {
 		resources.merge(owner)
@@ -175,10 +185,13 @@ func InspectRuntimeResources(owners ...RuntimeResources) RuntimeState {
 			state.MapOccupancy.Maps = append(state.MapOccupancy.Maps, MapOccupancy{ID: resource.ID, Error: "map metadata snapshot unavailable", Pressure: "unavailable"})
 			continue
 		}
-		state.MapOccupancy.Maps = append(state.MapOccupancy.Maps, inspectMapOccupancy(m, resource.ID, resource.info, resource.metadata))
+		state.MapOccupancy.Maps = append(state.MapOccupancy.Maps, inspectMapOccupancyBudget(m, resource.ID, resource.info, resource.metadata, budget))
 		_ = m.Close()
 	}
 	state.MapOccupancy.Status = mapOccupancyStatus(state.MapOccupancy.Maps)
+	if err := ctx.Err(); err != nil {
+		state.MapOccupancy.Error = errors.Join(resources.Error, err).Error()
+	}
 	if state.MapOccupancy.Error != "" {
 		state.MapOccupancy.Status = "unknown"
 	}

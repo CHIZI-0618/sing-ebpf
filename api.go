@@ -3,6 +3,7 @@
 package singebpf
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -666,4 +667,10 @@ func (b *SelfBypass) RuntimeResources() RuntimeResources {
 // InspectRuntimeResources inspects only the IDs supplied by resource owners.
 func InspectRuntimeResources(owners ...RuntimeResources) RuntimeState {
 	return core.InspectRuntimeResources(owners...)
+}
+
+// InspectRuntimeResourcesContext performs cancellable, bounded inspection of
+// owned resources. Incomplete scans report partial_scan, never healthy zeroes.
+func InspectRuntimeResourcesContext(ctx context.Context, owners ...RuntimeResources) RuntimeState {
+	return core.InspectRuntimeResourcesContext(ctx, owners...)
 }

@@ -462,6 +462,14 @@ metadata also groups entries by self-bypass, policy, combined, zero, or unknown
 flags during the existing enumeration. Live-map enumeration is not an atomic
 snapshot; entries may disappear while their values are being read.
 
+`InspectRuntimeResourcesContext` propagates request cancellation. All owned maps
+share a two-second deadline and a 262,144-entry work budget. Socket metadata
+inspection reuses bounded batch traversal with a per-key fallback for kernels
+without batch support. Only a completed traversal supplies `exact_scan`;
+interrupted or failed enumeration reports `partial_scan` and unavailable
+pressure, never a healthy zero. Limits are checked between kernel operations,
+not by interrupting an executing syscall. Inspection remains request-driven.
+
 `TCBackend.Stats()` separates return flow misses, network-generation mismatches,
 fragment misses, and expired fragments. `ReturnLookupFailures` is their sum,
 not an additional failure class. These counters are cumulative and do not

@@ -3,10 +3,88 @@
 package core
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	CiliumEBPF "github.com/cilium/ebpf"
 )
+
+func TestMapInspectionBudgetAndCancellation(t *testing.T) {
+	requireEBPFIntegration(t, "bounded diagnostics")
+	m, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{Type: CiliumEBPF.Hash, KeySize: 8, ValueSize: 4, MaxEntries: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	for key := uint64(0); key < 8; key++ {
+		if err := m.Put(key, uint32(SocketMetadataSelfBypass)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info, err := m.Info()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := mapMetadata{category: MapCategoryRuntime, valueKind: mapValueSocketMetadata}
+	full := inspectMapOccupancy(m, 0, info, metadata)
+	if full.Error != "" || full.Entries != 8 || full.OccupancyMode != "exact_scan" {
+		t.Fatalf("full map scan: %+v", full)
+	}
+	var fallback mapScanScratch[uint64, uint32]
+	fallback.lookupSupport.mode.Store(mapBatchUnsupported)
+	count, groups, err := inspectSocketMetadataScan(m, 8, newMapInspectionBudget(context.Background()), &fallback)
+	if err != nil || count != 8 || len(groups) != 1 || groups[0].Entries != 8 {
+		t.Fatalf("per-key fallback differs: count=%d groups=%+v err=%v", count, groups, err)
+	}
+	budget := &mapInspectionBudget{ctx: context.Background(), remaining: 2}
+	partial := inspectMapOccupancyBudget(m, 0, info, metadata, budget)
+	if partial.Error == "" || partial.OccupancyMode != "partial_scan" || partial.Pressure != "unavailable" {
+		t.Fatalf("partial scan: %+v", partial)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, err = inspectMapEntriesBudget(m, 8, 8, mapValueSocketMetadata, newMapInspectionBudget(ctx))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled scan: %v", err)
+	}
+	// Unsupported maps remain inapplicable, even after the shared budget ends.
+	info.Type = CiliumEBPF.SkStorage
+	item := inspectMapOccupancyBudget(nil, 0, info, metadata, newMapInspectionBudget(ctx))
+	if item.Pressure != "not_applicable" || item.Error != "" {
+		t.Fatalf("inapplicable map: %+v", item)
+	}
+}
+
+func BenchmarkInspectSocketMetadata(b *testing.B) {
+	requireEBPFIntegration(b, "benchmark socket metadata diagnostics")
+	const entries = 8192
+	m, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{Type: CiliumEBPF.Hash, KeySize: 8, ValueSize: 4, MaxEntries: entries})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = m.Close() })
+	for key := uint64(0); key < entries; key++ {
+		if err := m.Put(key, uint32(SocketMetadataSelfBypass)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for _, mode := range []string{"batch", "per_key"} {
+		b.Run(mode, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				var scratch mapScanScratch[uint64, uint32]
+				if mode == "per_key" {
+					scratch.lookupSupport.mode.Store(mapBatchUnsupported)
+				}
+				count, _, err := inspectSocketMetadataScan(m, entries, newMapInspectionBudget(context.Background()), &scratch)
+				if err != nil || count != entries {
+					b.Fatalf("count=%d err=%v", count, err)
+				}
+			}
+		})
+	}
+}
 
 func TestInspectMapOccupancyCountsKeys(t *testing.T) {
 	requireEBPFIntegration(t, "count sing-ebpf map occupancy")

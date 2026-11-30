@@ -51,6 +51,30 @@ func TestBatchScanResumesWithinBudget(t *testing.T) {
 	}
 }
 
+func TestBatchScanYieldsAfterShortNonterminalBatch(t *testing.T) {
+	var scratch mapScanScratch[uint32, uint32]
+	calls := 0
+	lookup := func(_ *CiliumEBPF.MapBatchCursor, keys, values []uint32) (int, error) {
+		calls++
+		if len(keys) != mapBatchMaxEntries {
+			t.Fatalf("tiny remainder batch: %d", len(keys))
+		}
+		if calls == 1 {
+			return len(keys) - 1, nil
+		}
+		return 1, CiliumEBPF.ErrKeyNotExist
+	}
+	visit := func(uint32, uint32) {}
+	first, err := scratch.scanBatch(4096, mapBatchMaxEntries, lookup, visit)
+	if err != nil || first.Complete || first.Scanned != mapBatchMaxEntries-1 || calls != 1 {
+		t.Fatalf("first scan: %+v %v calls=%d", first, err, calls)
+	}
+	last, err := scratch.scanBatch(4096, mapBatchMaxEntries, lookup, visit)
+	if err != nil || !last.Complete || last.Entries != mapBatchMaxEntries {
+		t.Fatalf("terminal scan: %+v %v", last, err)
+	}
+}
+
 func TestPolicyUpdateError(t *testing.T) {
 	updateErr := errors.New("update")
 	rollbackErr := errors.New("rollback")

@@ -141,6 +141,12 @@ func (s *mapScanScratch[K, V]) scanBatch(
 			return mapScanResult{Scanned: scanned}, unix.EIO
 		}
 		s.lookupSupport.mode.CompareAndSwap(mapBatchUnknown, mapBatchSupported)
+		// A short successful batch is not terminal. Yield with its cursor
+		// instead of spending a tiny remainder on a hash bucket that may not
+		// fit, unnecessarily forcing the whole scan into per-key fallback.
+		if count < batchSize {
+			return mapScanResult{Scanned: scanned}, nil
+		}
 	}
 	if s.batchEntries >= capacity {
 		return s.completeBatchScan(scanned), nil

@@ -3,10 +3,12 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	CiliumEBPF "github.com/cilium/ebpf"
 )
@@ -102,9 +104,17 @@ type MapOccupancyReport struct {
 // It is deliberately an on-demand operation: callers should invoke it from a
 // user-facing diagnostic command, never from a watchdog or data-plane path.
 func InspectMapOccupancy() MapOccupancyReport {
+	ctx, cancel := context.WithTimeout(context.Background(), mapInspectionTimeout)
+	defer cancel()
+	budget := newMapInspectionBudget(ctx)
 	report := MapOccupancyReport{Status: "pass", Maps: make([]MapOccupancy, 0)}
 	var id CiliumEBPF.MapID
 	for {
+		if err := ctx.Err(); err != nil {
+			report.Error = err.Error()
+			report.Status = "unknown"
+			break
+		}
 		next, err := CiliumEBPF.MapGetNextID(id)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
@@ -124,7 +134,7 @@ func InspectMapOccupancy() MapOccupancyReport {
 			_ = m.Close()
 			continue
 		}
-		report.Maps = append(report.Maps, inspectMapOccupancy(m, id, info, mapMetadata{}))
+		report.Maps = append(report.Maps, inspectMapOccupancyBudget(m, id, info, mapMetadata{}, budget))
 		_ = m.Close()
 	}
 	sort.Slice(report.Maps, func(i, j int) bool { return report.Maps[i].Name < report.Maps[j].Name })
@@ -135,6 +145,12 @@ func InspectMapOccupancy() MapOccupancyReport {
 }
 
 func inspectMapOccupancy(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *CiliumEBPF.MapInfo, metadata mapMetadata) MapOccupancy {
+	ctx, cancel := context.WithTimeout(context.Background(), mapInspectionTimeout)
+	defer cancel()
+	return inspectMapOccupancyBudget(m, id, info, metadata, newMapInspectionBudget(ctx))
+}
+
+func inspectMapOccupancyBudget(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *CiliumEBPF.MapInfo, metadata mapMetadata, budget *mapInspectionBudget) MapOccupancy {
 	metadata = metadata.normalized()
 	item := MapOccupancy{ID: id, Name: info.Name, Category: metadata.category, Type: info.Type.String(),
 		MaxEntries: info.MaxEntries, KeySize: info.KeySize, ValueSize: info.ValueSize, Flags: info.Flags,
@@ -148,9 +164,10 @@ func inspectMapOccupancy(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *CiliumEBP
 	item.OccupancyMode = "exact_scan"
 	item.Supported = true
 	var err error
-	item.Entries, item.EntryBreakdown, err = inspectMapEntries(m, info.KeySize, info.MaxEntries, metadata.valueKind)
+	item.Entries, item.EntryBreakdown, err = inspectMapEntriesBudget(m, info.KeySize, info.MaxEntries, metadata.valueKind, budget)
 	if err != nil {
 		item.Error = err.Error()
+		item.OccupancyMode = "partial_scan"
 	}
 	item.Pressure = mapPressure(metadata, item.Entries, item.MaxEntries, item.Error != "")
 	return item
@@ -165,7 +182,7 @@ func mapOccupancyStatus(maps []MapOccupancy) string {
 			if status == "pass" {
 				status = "unknown"
 			}
-		} else if item.Pressure == "warning" {
+		} else if item.Pressure == "warning" && status == "pass" {
 			status = "warning"
 		}
 	}
@@ -199,7 +216,36 @@ func mapPressure(metadata mapMetadata, entries, maxEntries uint32, failed bool) 
 	}
 }
 
-var errMapKeyIterationAborted = errors.New("map key iteration aborted")
+var (
+	errMapKeyIterationAborted = errors.New("map key iteration aborted")
+	errMapInspectionBudget    = errors.New("map inspection work budget exhausted")
+)
+
+const (
+	mapInspectionTimeout = 2 * time.Second
+	mapInspectionEntries = 262144
+)
+
+// One budget is shared by the entire request, including restarts after a
+// failed batch probe. No worker or packet path performs these scans.
+type mapInspectionBudget struct {
+	ctx       context.Context
+	remaining uint32
+}
+
+func newMapInspectionBudget(ctx context.Context) *mapInspectionBudget {
+	return &mapInspectionBudget{ctx: ctx, remaining: mapInspectionEntries}
+}
+
+func (b *mapInspectionBudget) check() error {
+	if err := b.ctx.Err(); err != nil {
+		return err
+	}
+	if b.remaining == 0 {
+		return errMapInspectionBudget
+	}
+	return nil
+}
 
 func countMapKeys(m *CiliumEBPF.Map, keySize uint32, maxEntries uint32) (uint32, error) {
 	entries, _, err := inspectMapEntries(m, keySize, maxEntries, mapValueUnknown)
@@ -212,32 +258,83 @@ func inspectMapEntries(
 	maxEntries uint32,
 	valueKind mapValueKind,
 ) (uint32, []MapEntryCount, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), mapInspectionTimeout)
+	defer cancel()
+	return inspectMapEntriesBudget(m, keySize, maxEntries, valueKind, newMapInspectionBudget(ctx))
+}
+
+func inspectMapEntriesBudget(m *CiliumEBPF.Map, keySize, maxEntries uint32, valueKind mapValueKind, budget *mapInspectionBudget) (uint32, []MapEntryCount, error) {
+	if err := budget.check(); err != nil {
+		return 0, nil, err
+	}
+	if valueKind == mapValueSocketMetadata {
+		if keySize != 8 || m.ValueSize() != 4 {
+			return 0, nil, errors.New("socket metadata map ABI mismatch")
+		}
+		return inspectSocketMetadata(m, maxEntries, budget)
+	}
 	key := make([]byte, keySize)
 	next := make([]byte, keySize)
 	err := m.NextKey(nil, &next)
 	var entries uint32
-	var value uint32
-	breakdown := make(map[string]uint32)
 	for err == nil {
+		if budgetErr := budget.check(); budgetErr != nil {
+			return entries, nil, budgetErr
+		}
+		budget.remaining--
 		if entries >= maxEntries {
-			return entries, mapEntryCounts(breakdown), errMapKeyIterationAborted
+			return entries, nil, errMapKeyIterationAborted
 		}
 		entries++
-		if valueKind == mapValueSocketMetadata {
-			lookupErr := m.Lookup(next, &value)
-			if lookupErr == nil {
-				breakdown[socketMetadataEntryKind(value)]++
-			} else if lookupErr != nil && !errors.Is(lookupErr, CiliumEBPF.ErrKeyNotExist) {
-				return entries, mapEntryCounts(breakdown), lookupErr
-			}
-		}
 		copy(key, next)
 		err = m.NextKey(key, &next)
 	}
 	if errors.Is(err, CiliumEBPF.ErrKeyNotExist) {
-		return entries, mapEntryCounts(breakdown), nil
+		return entries, nil, nil
 	}
-	return entries, mapEntryCounts(breakdown), err
+	return entries, nil, err
+}
+
+func inspectSocketMetadata(m *CiliumEBPF.Map, capacity uint32, budget *mapInspectionBudget) (uint32, []MapEntryCount, error) {
+	var scratch mapScanScratch[uint64, uint32]
+	return inspectSocketMetadataScan(m, capacity, budget, &scratch)
+}
+
+func inspectSocketMetadataScan(m *CiliumEBPF.Map, capacity uint32, budget *mapInspectionBudget, scratch *mapScanScratch[uint64, uint32]) (uint32, []MapEntryCount, error) {
+	var entries uint32
+	breakdown := make(map[string]uint32)
+	for {
+		if err := budget.check(); err != nil {
+			return entries, mapEntryCounts(breakdown), err
+		}
+		if scratch.restartPending {
+			entries = 0
+			clear(breakdown)
+		}
+		// Reaching capacity is not proof of completion on a changing map.
+		// Require the scanner to observe terminal ENOENT, with one extra slot.
+		scanCapacity := capacity
+		if scanCapacity < ^uint32(0) {
+			scanCapacity++
+		}
+		allowance := min(uint32(mapBatchMaxEntries), budget.remaining)
+		result, err := scratch.scan(m, scanCapacity, allowance, func(_ uint64, value uint32) {
+			breakdown[socketMetadataEntryKind(value)]++
+		})
+		// Reserve work even when churn makes the fallback revisit seen keys.
+		// Otherwise a no-progress chunk could spend almost no entry budget.
+		budget.remaining -= allowance
+		entries += result.Scanned
+		if err != nil {
+			return entries, mapEntryCounts(breakdown), err
+		}
+		if entries > capacity {
+			return entries, mapEntryCounts(breakdown), errMapKeyIterationAborted
+		}
+		if result.Complete {
+			return result.Entries, mapEntryCounts(breakdown), nil
+		}
+	}
 }
 
 func socketMetadataEntryKind(value uint32) string {
