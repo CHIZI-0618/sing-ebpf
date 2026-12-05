@@ -3,12 +3,14 @@
 package core
 
 import (
+	"errors"
 	"net/netip"
 	"testing"
 	"time"
 	"unsafe"
 
 	CiliumEBPF "github.com/cilium/ebpf"
+	"golang.org/x/sys/unix"
 )
 
 // newTestAssignmentBackend builds a backend whose only runtime is a real
@@ -48,6 +50,20 @@ func newTestAssignmentBackend(t *testing.T) *TCBackend {
 	backend.runtime.maps["tc_return"] = returnMap
 	backend.flowStore.assignment.mapFD = assignmentMap.FD()
 	return backend
+}
+
+func TestLookupAssignmentClassifiesMissingAndStale(t *testing.T) {
+	backend := newTestAssignmentBackend(t)
+	source := netip.MustParseAddrPort("192.0.2.20:41010")
+	destination := netip.MustParseAddrPort("198.51.100.20:443")
+	if _, err := backend.LookupAssignment(ProtocolUDP, source, destination, 0, false); !errors.Is(err, ErrTCAssignmentNotFound) || !errors.Is(err, unix.ENOENT) {
+		t.Fatalf("missing lookup error = %v, want not-found and ENOENT", err)
+	}
+	backend.control.NetworkGeneration = 7
+	writeTestAssignment(t, backend, ProtocolUDP, source, destination, 0, TCAssignment{NetworkGeneration: 6})
+	if _, err := backend.LookupAssignment(ProtocolUDP, source, destination, 0, false); !errors.Is(err, ErrTCAssignmentStale) || !errors.Is(err, unix.ENOENT) {
+		t.Fatalf("stale lookup error = %v, want stale and ENOENT", err)
+	}
 }
 
 // writeTestAssignment writes through the same raw map helper the programs and

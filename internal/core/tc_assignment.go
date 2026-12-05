@@ -4,6 +4,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"sync"
 	"time"
@@ -14,6 +15,13 @@ import (
 	CiliumEBPF "github.com/cilium/ebpf"
 	"golang.org/x/sys/unix"
 )
+
+// ErrTCAssignmentNotFound distinguishes a missing userspace assignment from
+// an assignment that was found but belongs to an older network incarnation.
+// Callers can use errors.Is while retaining the underlying kernel errno.
+var ErrTCAssignmentNotFound = errors.New("TC eBPF assignment not found")
+
+var ErrTCAssignmentStale = errors.New("TC eBPF assignment is stale")
 
 type tcAssignKey struct {
 	Family             uint8
@@ -132,10 +140,13 @@ func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.A
 	}
 	var assignment TCAssignment
 	if err = lookupMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&assignment)); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return TCAssignment{}, fmt.Errorf("%w: %w", ErrTCAssignmentNotFound, err)
+		}
 		return TCAssignment{}, err
 	}
 	if assignment.NetworkGeneration != b.control.NetworkGeneration {
-		return TCAssignment{}, unix.ENOENT
+		return TCAssignment{}, fmt.Errorf("%w: %w", ErrTCAssignmentStale, unix.ENOENT)
 	}
 	if remove {
 		_ = deleteMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key))

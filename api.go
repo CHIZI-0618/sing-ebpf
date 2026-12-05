@@ -148,6 +148,14 @@ const (
 // replaced for the backend's lifetime and restored on detach.
 var ErrCgroupHookOccupied = core.ErrCgroupHookOccupied
 
+// ErrTCAssignmentNotFound and ErrTCAssignmentStale classify userspace TC
+// assignment lookup failures without exposing map or ABI implementation
+// details. Both may wrap a kernel ENOENT and are matched with errors.Is.
+var (
+	ErrTCAssignmentNotFound = core.ErrTCAssignmentNotFound
+	ErrTCAssignmentStale    = core.ErrTCAssignmentStale
+)
+
 type SelfBypass struct {
 	core.SelfBypassHandle
 }
