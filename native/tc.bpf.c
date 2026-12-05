@@ -843,7 +843,14 @@ INLINE int local_egress_mark(struct __sk_buff *skb, bool ethernet, bool track_pr
     if ((socket_metadata_value & SB_EBPF_SOCKET_METADATA_SELF_BYPASS) != 0U) return TC_ACT_UNSPEC;
     if (parsed != SB_TC_PARSE_FLOW) return parse_pass(parsed, SB_TC_STAT_LOCAL_FRAGMENT_PASS);
     if (!local_selected(skb, control, &key, socket_metadata_value)) return TC_ACT_UNSPEC;
-    return redirect_isolated(skb, control, &key, track_process ? socket_cookie : 0U,
+    // UDP socket identity is independent from optional process ownership.
+    // Source ports can be reused while a userspace NAT session is still live;
+    // preserving the cookie prevents a new socket from inheriting that stale
+    // session even when process tracking is disabled. TCP only needs the
+    // cookie when its owner is requested because accept consumes its
+    // assignment once per connection.
+    __u64 assignment_cookie = key.protocol == IPPROTO_UDP_VALUE || track_process ? socket_cookie : 0U;
+    return redirect_isolated(skb, control, &key, assignment_cookie,
         SB_TC_PATH_DELIVERY | (ethernet ? SB_TC_RETURN_ETHERNET : 0U) | assignment_record(&key, flags));
 }
 

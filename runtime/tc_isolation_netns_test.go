@@ -271,6 +271,12 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if err != nil || assignment.InterfaceIndex != uint32(host.Attrs().Index) {
 		t.Fatalf("assignment=%+v err=%v", assignment, err)
 	}
+	if !shared && assignment.SocketCookie == 0 {
+		t.Fatal("local UDP assignment lost its socket identity")
+	}
+	if shared && assignment.SocketCookie != 0 {
+		t.Fatalf("shared UDP assignment has local socket cookie %d", assignment.SocketCookie)
+	}
 	var reply net.PacketConn
 	err = n.with(func() error {
 		var err error
