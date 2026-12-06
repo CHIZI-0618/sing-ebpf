@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	CiliumEBPF "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
@@ -73,6 +72,9 @@ type SelfBypass struct {
 	storageWriteFails atomic.Uint64
 	cookieFallbacks   atomic.Uint64
 	directTGID        uint32
+	directVerified    bool
+	requestedDecision string
+	decisionProbe     string
 	directFallback    SelfBypassCgroupConfig
 	cgroupPath        string
 	cgroupConfig      SelfBypassCgroupConfig
@@ -139,20 +141,21 @@ func (m SelfBypassMode) String() string {
 // cleanup paths. Mode is retained as a compatibility summary for callers that
 // still consume the historical composite enum.
 type SelfBypassDiagnostics struct {
-	Mode              string `json:"mode"`
-	DecisionBackend   string `json:"decision_backend"`
-	ProducerBackend   string `json:"producer_backend"`
-	VisibilityBackend string `json:"visibility_backend"`
-	CleanupBackend    string `json:"cleanup_backend"`
-	ReclaimBackend    string `json:"reclaim_backend"`
-	AttachmentBackend string `json:"attachment_backend"`
-	FallbackReason    string `json:"fallback_reason,omitempty"`
-	ReclaimAttempts   uint64 `json:"reclaim_attempts"`
-	ReclaimedSockets  uint64 `json:"reclaimed_sockets"`
-	ReclaimFailures   uint64 `json:"reclaim_failures"`
-	ReclaimLastAt     int64  `json:"reclaim_last_at,omitempty"`
-	StorageWriteFails uint64 `json:"storage_write_failures"`
-	CookieFallbacks   uint64 `json:"cookie_fallbacks"`
+	Selections        BackendSelections `json:"selections"`
+	Mode              string            `json:"mode"`
+	DecisionBackend   string            `json:"decision_backend"`
+	ProducerBackend   string            `json:"producer_backend"`
+	VisibilityBackend string            `json:"visibility_backend"`
+	CleanupBackend    string            `json:"cleanup_backend"`
+	ReclaimBackend    string            `json:"reclaim_backend"`
+	AttachmentBackend string            `json:"attachment_backend"`
+	FallbackReason    string            `json:"fallback_reason,omitempty"`
+	ReclaimAttempts   uint64            `json:"reclaim_attempts"`
+	ReclaimedSockets  uint64            `json:"reclaimed_sockets"`
+	ReclaimFailures   uint64            `json:"reclaim_failures"`
+	ReclaimLastAt     int64             `json:"reclaim_last_at,omitempty"`
+	StorageWriteFails uint64            `json:"storage_write_failures"`
+	CookieFallbacks   uint64            `json:"cookie_fallbacks"`
 
 	FallbackAttempts []SelfBypassFallbackAttempt `json:"fallback_attempts,omitempty"`
 }
@@ -474,23 +477,10 @@ func (b *SelfBypass) recordFallbackAttemptLocked(candidate, stage, reason string
 	if len(b.fallbackAttempts) >= maxSelfBypassFallbackAttempts {
 		return
 	}
-	detail := ""
-	if err != nil {
-		detail = strings.Join(strings.Fields(err.Error()), " ")
-		if len(detail) > maxSelfBypassFallbackDetail {
-			detail = detail[:maxSelfBypassFallbackDetail]
-			for !utf8.ValidString(detail) {
-				detail = detail[:len(detail)-1]
-			}
-			detail += "..."
-		}
+	if stage == "helper_probe" || stage == "ownership" || stage == "owner" || stage == "path_detect" {
+		return
 	}
-	b.fallbackAttempts = append(b.fallbackAttempts, SelfBypassFallbackAttempt{
-		Candidate: candidate,
-		Stage:     stage,
-		Reason:    reason,
-		Detail:    detail,
-	})
+	b.fallbackAttempts = append(b.fallbackAttempts, fallbackAttempt(candidate, stage, reason, err))
 }
 
 func (b *SelfBypass) setCookiePathDiagnosticsLocked(mode SelfBypassMode) {
@@ -594,20 +584,30 @@ func (b *SelfBypass) AttachCgroup(config SelfBypassCgroupConfig) error {
 	}
 	b.fallbackReason = ""
 	b.fallbackAttempts = nil
+	if b.requestedDecision == "" {
+		b.requestedDecision = "cgroup_tgid"
+		if config.Direct {
+			b.requestedDecision = "direct_tgid"
+		}
+	}
 	if config.Direct {
 		ownerTGID, ownerErr := selfBypassOwner()
 		if ownerErr == nil && features.HaveProgramHelper(CiliumEBPF.CGroupSockAddr, asm.FnGetCurrentPidTgid) == nil {
 			config.Direct = false
 			b.directTGID = ownerTGID
+			b.directVerified = false
+			b.decisionProbe = "pass"
 			b.directFallback = config
 			b.applySelfBypassPathLocked(selfBypassDirectTGIDPath)
 			b.mode.Store(uint32(SelfBypassDirectTGID))
 			return nil
 		}
 		if ownerErr != nil {
+			b.decisionProbe = "unknown"
 			b.fallbackReason = "direct_tgid_owner_unavailable"
 			b.recordFallbackAttemptLocked("direct_tgid", "owner", b.fallbackReason, ownerErr)
 		} else {
+			b.decisionProbe = "fail"
 			b.fallbackReason = "direct_tgid_helper_unavailable"
 			b.recordFallbackAttemptLocked("direct_tgid", "helper_probe", b.fallbackReason, nil)
 		}
@@ -871,7 +871,44 @@ func (b *SelfBypass) Diagnostics() SelfBypassDiagnostics {
 	if result.AttachmentBackend == "" {
 		result.AttachmentBackend = "none"
 	}
+	requested := b.requestedDecision
+	if requested == "" {
+		requested = "userspace_control"
+	}
+	verified := !b.closed && (lenOpenCgroupProgramLinks(b.links) > 0 || b.sockets != nil)
+	stage := "map_ready"
+	if b.mode.Load() == uint32(SelfBypassDirectTGID) {
+		verified = b.directVerified && !b.closed
+		stage = "object_load"
+	}
+	decision := selectedBackend(requested, result.DecisionBackend, stage, verified)
+	if b.decisionProbe != "" {
+		decision.Probed = b.decisionProbe
+	}
+	decision.FallbackReason = b.fallbackReason
+	decision.FallbackAttempts = append([]SelfBypassFallbackAttempt(nil), b.fallbackAttempts...)
+	visibilityRequested := "cookie_hash"
+	if b.storageRequested || b.storageActive {
+		visibilityRequested = "sk_storage"
+	}
+	result.Selections = BackendSelections{
+		"self_bypass":     decision,
+		"self_visibility": selectedBackend(visibilityRequested, result.VisibilityBackend, stage, verified && (result.VisibilityBackend != "sk_storage" || b.storageActive)),
+		"self_cleanup":    selectedBackend(result.CleanupBackend, result.CleanupBackend, stage, verified),
+		"self_attachment": selectedBackend("bpf_link", result.AttachmentBackend, "attach", !b.closed && lenOpenCgroupProgramLinks(b.links) > 0),
+	}
 	return result
+}
+
+func (b *SelfBypass) verifyDirectCgroup() {
+	if b == nil {
+		return
+	}
+	b.access.Lock()
+	defer b.access.Unlock()
+	if b.directTGID != 0 && !b.closed {
+		b.directVerified = true
+	}
 }
 
 // NeedsUserspaceRegistration reports whether socket controls must publish
@@ -936,6 +973,7 @@ func (b *SelfBypass) fallbackDirectCgroup() error {
 	}
 	config := b.directFallback
 	b.directTGID = 0
+	b.directVerified = false
 	b.directFallback = SelfBypassCgroupConfig{}
 	b.mode.Store(uint32(SelfBypassUserspace))
 	b.decisionBackend = ""

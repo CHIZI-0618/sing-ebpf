@@ -58,6 +58,7 @@ var cgroupProgramDefinitions = [cgroupProgramCount]cgroupProgramDefinition{
 }
 
 type cgroupRuntime struct {
+	selections   BackendSelections
 	cgroupFile   *os.File
 	slot         *InstanceSlot
 	maps         map[string]*CiliumEBPF.Map
@@ -256,6 +257,11 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 		skStorage = true
 	}
 	runtimeState := &cgroupRuntime{
+		selections: BackendSelections{
+			"udp_storage": {Requested: "sk_storage", Probed: probeStatus(skStorage), Stage: "probe"},
+			"udp_time":    {Requested: "coarse", Probed: probeStatus(coarseTimeSupported), Stage: "probe"},
+			"udp_release": {Requested: "ringbuf", Probed: probeStatus(socketReleaseSupported), Stage: "probe"},
+		},
 		cgroupFile:               cgroupFile,
 		slot:                     slot,
 		maps:                     make(map[string]*CiliumEBPF.Map),
@@ -275,6 +281,7 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 	}
 	if err = prepareCgroupMaps(runtimeState, mapCapacity, len(uidPolicyEntries), len(policy.localBypassPortEntries), config.SelfBypassMap, policy.localForce); err != nil {
 		if runtimeState.sk_storage {
+			runtimeState.rejectSelection("udp_storage", "sk_storage", "map_create", "storage_map_load_failed", err)
 			// Map-type probes are advisory on vendor kernels. Retry with the
 			// cookie-map object if SK_STORAGE creation or verifier support is
 			// incomplete despite the positive feature probe.

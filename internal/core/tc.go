@@ -184,6 +184,7 @@ func (r *tcRuntime) close(externalSelfMap, externalSelfStorage bool) error {
 }
 
 type TCBackend struct {
+	selections          BackendSelections
 	access              sync.RWMutex
 	health              backendHealth
 	runtime             *tcRuntime
@@ -313,18 +314,29 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	setMapMetadata(mapOverrides, mapMetadata{category: MapCategoryRuntime, evictionMode: mapEvictionLRUSafeCache}, "tc_return_frag")
 	useStorage := config.EnableLocal && config.SelfBypassStorage != nil
 	storageAttempted := useStorage
-	maps, loadedPrograms, err := loadTCResources(config, mapOverrides, legacyTCP, useStorage)
+	selections := BackendSelections{
+		"tcp_listener":  {Requested: "sockmap", Probed: "unknown", Stage: "object_load"},
+		"udp_listener":  {Requested: "sockmap", Probed: "unknown", Stage: "object_load"},
+		"udp_sk_lookup": {Requested: "sk_lookup", Probed: "unknown", Stage: "object_load"},
+	}
+	if storageAttempted {
+		selections["self_visibility"] = BackendSelection{Requested: "sk_storage", Probed: "unknown", Stage: "object_load"}
+	}
+	maps, loadedPrograms, err := loadTCResources(config, mapOverrides, legacyTCP, useStorage, selections)
 	if err != nil && useStorage {
+		rejectBackend(selections, "self_visibility", "sk_storage", "object_load", "tc_storage_object_load_failed", err)
 		useStorage = false
-		maps, loadedPrograms, err = loadTCResources(config, mapOverrides, legacyTCP, false)
+		maps, loadedPrograms, err = loadTCResources(config, mapOverrides, legacyTCP, false, selections)
 	}
 	if err != nil && config.EnableTCP && !forceLegacyTCP {
+		rejectBackend(selections, "tcp_listener", "sockmap", "object_load", "tcp_sockmap_object_load_failed", err)
 		legacyTCP = true
 		useStorage = config.EnableLocal && config.SelfBypassStorage != nil
-		maps, loadedPrograms, err = loadTCResources(config, mapOverrides, true, useStorage)
+		maps, loadedPrograms, err = loadTCResources(config, mapOverrides, true, useStorage, selections)
 		if err != nil && useStorage {
+			rejectBackend(selections, "self_visibility", "sk_storage", "object_load", "tc_storage_object_load_failed", err)
 			useStorage = false
-			maps, loadedPrograms, err = loadTCResources(config, mapOverrides, true, false)
+			maps, loadedPrograms, err = loadTCResources(config, mapOverrides, true, false, selections)
 		}
 	}
 	if err != nil {
@@ -366,6 +378,7 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		controlValue.Flags |= tcFlagSharedBypassIPv6
 	}
 	backend := &TCBackend{
+		selections:     selections,
 		runtime:        &tcRuntime{maps: maps, mapMetadata: mapMetadataFromOverrides(mapOverrides), programs: loadedPrograms},
 		tcpListenerMap: config.EnableTCP && !legacyTCP,
 		control:        controlValue,
@@ -432,7 +445,7 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	return backend, nil
 }
 
-func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, legacyTCP, storage bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, legacyTCP, storage bool, states BackendSelections) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
 	mapOverrides := make(map[string]mapSpecOverride, len(baseOverrides))
 	for name, override := range baseOverrides {
 		mapOverrides[name] = override
@@ -526,6 +539,8 @@ func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, 
 		}})
 		if optionalErr == nil {
 			programs[tcProgramUDPSKLookup] = optional[0]
+		} else {
+			rejectBackend(states, "udp_sk_lookup", "sk_lookup", "object_load", "sk_lookup_program_load_failed", optionalErr)
 		}
 	}
 	return maps, programs, nil
@@ -728,11 +743,13 @@ func (b *TCBackend) RegisterTCPListener(ipv6 bool, fd int) error {
 			return E.Cause(err, "unregister previous TC eBPF TCP listener")
 		}
 		b.tcpListenerModes[key] = tcListenerByPort
+		rejectBackend(b.selections, "tcp_listener", "sockmap", "socket_protocol", "mptcp_listener", nil)
 		return nil
 	}
 	if err := updateMap(listenerMapFD, unsafe.Pointer(&key), unsafe.Pointer(&value)); err != nil {
 		if errors.Is(err, unix.EOPNOTSUPP) && !b.programsExposed && b.control.Enabled == 0 {
 			if fallbackErr := b.useDirectTCPListenersLocked(); fallbackErr == nil {
+				rejectBackend(b.selections, "tcp_listener", "sockmap", "registration", "tcp_sockmap_registration_failed", err)
 				return nil
 			} else {
 				return E.Errors(E.Cause(err, "register TC eBPF TCP listener"), fallbackErr)
@@ -771,6 +788,7 @@ func (b *TCBackend) RegisterUDPListener(ipv6 bool, fd int) error {
 	if !loaded || listenerMap == nil {
 		b.udpListenerMap = false
 		b.udpListenerModes[mode] = tcListenerByPort
+		rejectBackend(b.selections, "udp_listener", "sockmap", "registration", "udp_listener_map_unavailable", nil)
 		return nil
 	}
 	listenerMapFD := listenerMap.FD()
@@ -780,6 +798,7 @@ func (b *TCBackend) RegisterUDPListener(ipv6 bool, fd int) error {
 		// registration existed, then let the BPF program use sk_lookup_udp.
 		_ = deleteMap(listenerMapFD, unsafe.Pointer(&key))
 		b.udpListenerModes[mode] = tcListenerByPort
+		rejectBackend(b.selections, "udp_listener", "sockmap", "registration", "udp_sockmap_registration_failed", err)
 		return nil
 	}
 	b.udpListenerModes[mode] = tcListenerInSockmap
@@ -792,6 +811,10 @@ func (b *TCBackend) RegisterUDPListener(ipv6 bool, fd int) error {
 func (b *TCBackend) UDPListenerLookupMode() string {
 	b.access.RLock()
 	defer b.access.RUnlock()
+	return b.udpListenerLookupModeLocked()
+}
+
+func (b *TCBackend) udpListenerLookupModeLocked() string {
 	if !b.udpListenerMap {
 		return "direct"
 	}
@@ -881,6 +904,10 @@ func (b *TCBackend) useDirectTCPListenersLocked() error {
 func (b *TCBackend) TCPListenerLookupMode() string {
 	b.access.RLock()
 	defer b.access.RUnlock()
+	return b.tcpListenerLookupModeLocked()
+}
+
+func (b *TCBackend) tcpListenerLookupModeLocked() string {
 	if !b.tcpListenerMap {
 		return "direct"
 	}

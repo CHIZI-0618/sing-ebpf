@@ -41,6 +41,8 @@ type (
 	AttachmentInfo                 = core.AttachmentInfo
 	TCNetworkInfo                  = core.TCNetworkInfo
 	TCDiagnostics                  = core.TCDiagnostics
+	BackendSelection               = core.BackendSelection
+	BackendSelections              = core.BackendSelections
 	SelfBypassCgroupConfig         = core.SelfBypassCgroupConfig
 	SelfBypassMode                 = core.SelfBypassMode
 	SelfBypassDiagnostics          = core.SelfBypassDiagnostics
@@ -364,6 +366,10 @@ func wrapTCBackend(backend *core.TCBackend) *TCBackend {
 
 func (b *TCBackend) RegisterTCPListener(ipv6 bool, fd int) error {
 	return core.UnwrapTCBackend(b).RegisterTCPListener(ipv6, fd)
+}
+
+func (b *TCBackend) Selections() BackendSelections {
+	return core.UnwrapTCBackend(b).Selections()
 }
 
 func (b *TCBackend) RegisterUDPListener(ipv6 bool, fd int) error {

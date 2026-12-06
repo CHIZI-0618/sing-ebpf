@@ -134,6 +134,9 @@ func (d *tcDataPlane) createIsolatedTCDeliveryLink() (*tcDeliveryLink, error) {
 		default:
 			owner.udpLookupLink, err = link.AttachNetNs(int(n.handle), lookupProgram)
 			if err != nil {
+				selection := commonEBPF.BackendSelection{Requested: "sk_lookup", Probed: "unknown", Stage: "attach"}
+				selection.Reject("sk_lookup", "attach", "sk_lookup_attach_failed", err)
+				owner.udpLookupSelection = &selection
 				owner.udpLookupFallback = "sk_lookup_attach_failed"
 				owner.udpLookupLink = nil
 				err = nil
@@ -144,6 +147,9 @@ func (d *tcDataPlane) createIsolatedTCDeliveryLink() (*tcDeliveryLink, error) {
 		}
 		if owner.udpLookupMode == "" {
 			owner.udpLookupMode = d.backend.UDPListenerLookupMode()
+		}
+		if owner.udpLookupSelection != nil {
+			owner.udpLookupSelection.Verify(owner.udpLookupMode, "attach")
 		}
 		owner.filter, err = attachTCFilter(owner.delivery, netlink.HANDLE_MIN_INGRESS,
 			deliveryProgramFD, "sb_tc_deliver", tcDeliveryFilterHandle, d.priority)

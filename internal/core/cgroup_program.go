@@ -44,6 +44,9 @@ func (b *CgroupBackend) loadPrograms(listenerPort uint16) error {
 		return eBPFBackendOperationError("load eBPF cgroup programs", verifierErrorStage(err), err)
 	}
 	b.runtime.programs = programs
+	if b.runtime.direct_tgid {
+		b.selfBypass.verifyDirectCgroup()
+	}
 	return nil
 }
 
@@ -73,12 +76,14 @@ func (b *CgroupBackend) loadCgroupObjectPrograms() ([]*CiliumEBPF.Program, error
 		return b.loadCgroupObjectPrograms()
 	}
 	if err != nil && b.runtime.coarse_time_supported && coarseTimeUnavailable(err) {
+		b.runtime.rejectSelection("udp_time", "coarse", "object_load", "coarse_object_load_failed", err)
 		b.runtime.coarse_time_supported = false
 		loadSpec = cgroupLoadSpec(b.runtime)
 		loaded, err = loadObjectPrograms(loadSpec, normalMaps, normalSelections)
 	}
 	if err != nil {
 		if b.runtime.udp_release_observer {
+			b.runtime.rejectSelection("udp_release", "ringbuf", "object_load", "release_notification_program_load_failed", err)
 			b.runtime.udp_release_fallback_reason = "release_notification_program_load_failed"
 			if disableErr := b.disableUDPReleaseObserver(); disableErr != nil {
 				return nil, E.Errors(err, disableErr)

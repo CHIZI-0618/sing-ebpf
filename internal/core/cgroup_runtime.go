@@ -57,6 +57,7 @@ type UDPStateDiagnostics struct {
 // CgroupDiagnostics is a coherent snapshot of the loaded cgroup mechanism.
 // Collecting it performs no probing, map iteration or per-CPU counter reads.
 type CgroupDiagnostics struct {
+	Selections BackendSelections
 	Closed     bool
 	Path       string
 	AttachMode string
@@ -78,6 +79,13 @@ func (b *CgroupBackend) Diagnostics() CgroupDiagnostics {
 	if b.runtime == nil {
 		return result
 	}
+	if b.runtime.selections != nil {
+		result.Selections = b.runtime.selections.Snapshot()
+	}
+	loaded := false
+	for _, program := range b.runtime.programs {
+		loaded = loaded || program != nil
+	}
 	for slot, mode := range b.runtime.attach_modes {
 		if mode == "" || !b.runtime.attached[slot] {
 			continue
@@ -97,6 +105,25 @@ func (b *CgroupBackend) Diagnostics() CgroupDiagnostics {
 		if b.runtime.sk_storage {
 			result.UDPStorage = "socket_storage"
 		}
+		if result.Selections != nil {
+			for name, backend := range map[string]string{
+				"udp_storage": result.UDPStorage, "udp_time": result.UDPTime,
+				"udp_release": result.UDP.UserspaceCleanupMode,
+			} {
+				selection := result.Selections[name]
+				if loaded {
+					selection.activate(backend, "object_load")
+				}
+				if name == "udp_release" && result.UDP.ReleaseFallbackReason != "" {
+					selection.FallbackReason = result.UDP.ReleaseFallbackReason
+				}
+				result.Selections[name] = selection
+			}
+		}
+	}
+	if result.Selections != nil {
+		result.Selections["cgroup_attachment"] = selectedBackend("bpf_link", result.AttachMode, "attach", result.AttachMode != "disabled")
+		result.Selections["recovery_consume"] = selectedBackend("lookup_and_delete", result.UDP.RecoveryConsumeMode, "operation", result.UDP.RecoveryConsumeMode != "unknown" && b.runtime.enable_udp)
 	}
 	return result
 }
@@ -419,6 +446,7 @@ func (b *CgroupBackend) markUDPReleaseReaderFailed(reader *ringbuf.Reader) {
 	b.runtime.udp_release_reader = nil
 	b.runtime.udp_release_observer = false
 	b.runtime.udp_release_fallback_reason = "release_notification_reader_failed"
+	b.runtime.rejectSelection("udp_release", "ringbuf", "read", "release_notification_reader_failed", nil)
 	// Keep the already attached release hook on its cookie-only path. The
 	// object does not need to be reloaded: clearing the control bit prevents
 	// further ring-buffer submissions and avoids turning a reader failure into

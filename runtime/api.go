@@ -143,7 +143,9 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 	udpListenerLookupMode := ""
 	udpListenerLookupFallback := ""
 	requiresRebuild := false
+	selections := make(core.BackendSelections)
 	if d.backend != nil && !d.backend.IsClosed() {
+		selections = d.backend.Selections()
 		listenerLookupMode = d.backend.TCPListenerLookupMode()
 		udpListenerLookupMode = d.backend.UDPListenerLookupMode()
 		requiresRebuild = d.backend.RequiresRebuild()
@@ -151,8 +153,19 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 	if d.delivery != nil {
 		udpListenerLookupMode = d.delivery.udpLookupMode
 		udpListenerLookupFallback = d.delivery.udpLookupFallback
+		selections["delivery_link"] = core.BackendSelection{Requested: "veth", Probed: "unknown", Verified: !d.delivery.IsClosed(), Selected: "veth", Stage: "network_setup"}
+		if udpListenerLookupMode != "" {
+			selection := selections["udp_sk_lookup"]
+			selection.Verify(udpListenerLookupMode, "attach")
+			selection.FallbackReason = udpListenerLookupFallback
+			if d.delivery.udpLookupSelection != nil {
+				selection = d.delivery.udpLookupSelection.Snapshot()
+			}
+			selections["udp_delivery"] = selection
+		}
 	}
 	return core.TCDiagnostics{
+		Selections:                selections,
 		NetworkInfo:               info,
 		ListenerLookupMode:        listenerLookupMode,
 		UDPListenerLookupMode:     udpListenerLookupMode,

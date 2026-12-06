@@ -5,12 +5,13 @@ package core
 // AttachmentInfo describes one active kernel attachment without exposing the
 // loader's map, program, link, or file-descriptor representation.
 type AttachmentInfo struct {
-	InterfaceName  string `json:"interface_name"`
-	InterfaceIndex int    `json:"interface_index,omitempty"`
-	Role           string `json:"role"`
-	Framing        string `json:"framing"`
-	Mechanism      string `json:"mechanism"`
-	ICMPEchoReply  bool   `json:"icmp_echo_reply"`
+	Selections     BackendSelections `json:"selections,omitempty"`
+	InterfaceName  string            `json:"interface_name"`
+	InterfaceIndex int               `json:"interface_index,omitempty"`
+	Role           string            `json:"role"`
+	Framing        string            `json:"framing"`
+	Mechanism      string            `json:"mechanism"`
+	ICMPEchoReply  bool              `json:"icmp_echo_reply"`
 	// Slot is the interface instance slot this runtime holds. Several
 	// sing-ebpf runtimes can attach to one interface; each holds its own slot,
 	// which keys its clsact filter names and handles.
@@ -37,6 +38,7 @@ type TCNetworkInfo struct {
 // callers can use it to answer which attachment and delivery path is active
 // without taking ownership of the runtime or scanning maps.
 type TCDiagnostics struct {
+	Selections                BackendSelections
 	NetworkInfo               TCNetworkInfo
 	ListenerLookupMode        string
 	UDPListenerLookupMode     string
