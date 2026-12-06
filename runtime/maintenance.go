@@ -137,6 +137,16 @@ func (j *MaintenanceJob) reset(delay time.Duration) {
 	j.continuation = j.timer.C
 }
 
+// Schedule shares the continuation timer with deadline-driven cleanup. An
+// earlier pending deadline wins, so activity cannot postpone unfinished work.
+func (j *MaintenanceJob) Schedule(deadline time.Time) {
+	if j.continuation != nil && !j.next.IsZero() && !deadline.Before(j.next) {
+		return
+	}
+	j.next = deadline
+	j.reset(max(time.Until(deadline), 0))
+}
+
 // Stop disarms the job. It is safe to call repeatedly.
 func (j *MaintenanceJob) Stop() {
 	if j.timer != nil {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	core "github.com/CHIZI-0618/sing-ebpf"
@@ -47,15 +48,56 @@ type UDPRecoveryScheduler struct {
 	config  UDPRecoverySchedule
 	hooks   UDPRecoveryHooks
 
-	access        sync.Mutex
-	cancel        context.CancelFunc
-	done          chan struct{}
-	events        chan core.UDPReleaseEvent
-	sweepWake     chan struct{}
-	expiryWake    chan struct{}
-	readerError   chan struct{}
-	pendingExpiry bool
-	stopped       bool
+	access            sync.Mutex
+	cancel            context.CancelFunc
+	done              chan struct{}
+	events            chan core.UDPReleaseEvent
+	sweepWake         chan struct{}
+	expiryWake        chan struct{}
+	readerError       chan struct{}
+	pendingExpiry     bool
+	stopped           bool
+	kernelDrops       atomic.Uint64
+	queueOverflows    atomic.Uint64
+	deadlineOverflows atomic.Uint64
+	readerFailures    atomic.Uint64
+	sweeps            atomic.Uint64
+	partialSweeps     atomic.Uint64
+	sweepFailures     atomic.Uint64
+}
+
+// UDPRecoveryDiagnostics separates kernel notification loss from bounded
+// userspace buffers. Reading it performs no map access or recovery work.
+type UDPRecoveryDiagnostics struct {
+	KernelEventDrops        uint64 `json:"kernel_event_drops"`
+	UserspaceQueueOverflows uint64 `json:"userspace_queue_overflows"`
+	DeadlineOverflows       uint64 `json:"deadline_overflows"`
+	ReaderFailures          uint64 `json:"reader_failures"`
+	Sweeps                  uint64 `json:"sweeps"`
+	PartialSweeps           uint64 `json:"partial_sweeps"`
+	SweepFailures           uint64 `json:"sweep_failures"`
+}
+
+func (s *UDPRecoveryScheduler) Diagnostics() UDPRecoveryDiagnostics {
+	if s == nil {
+		return UDPRecoveryDiagnostics{}
+	}
+	return UDPRecoveryDiagnostics{
+		KernelEventDrops: s.kernelDrops.Load(), UserspaceQueueOverflows: s.queueOverflows.Load(),
+		DeadlineOverflows: s.deadlineOverflows.Load(), ReaderFailures: s.readerFailures.Load(),
+		Sweeps: s.sweeps.Load(), PartialSweeps: s.partialSweeps.Load(), SweepFailures: s.sweepFailures.Load(),
+	}
+}
+
+func (s *UDPRecoveryScheduler) sweep() (core.UDPRecoverySweepResult, error) {
+	s.sweeps.Add(1)
+	result, err := s.backend.SweepUDPRecovery(s.config.MaxIdle, s.config.SweepBudget)
+	if err != nil {
+		s.sweepFailures.Add(1)
+	} else if !result.Complete {
+		s.partialSweeps.Add(1)
+	}
+	return result, err
 }
 
 const (
@@ -166,6 +208,7 @@ func (s *UDPRecoveryScheduler) Enqueue(event core.UDPReleaseEvent) bool {
 	if queue == nil {
 		return false
 	}
+	s.queueOverflows.Add(1)
 	if s.hooks.QueueOverflow != nil {
 		s.hooks.QueueOverflow(time.Now())
 	}
@@ -175,7 +218,13 @@ func (s *UDPRecoveryScheduler) Enqueue(event core.UDPReleaseEvent) bool {
 
 func (s *UDPRecoveryScheduler) RequestSweep() { s.wake(func() chan struct{} { return s.sweepWake }) }
 
-func (s *UDPRecoveryScheduler) ReaderFailed() { s.wake(func() chan struct{} { return s.readerError }) }
+func (s *UDPRecoveryScheduler) ReaderFailed() {
+	if s == nil {
+		return
+	}
+	s.readerFailures.Add(1)
+	s.wake(func() chan struct{} { return s.readerError })
+}
 
 // RequestExpirySweep survives calls made before Start, which occur when a
 // listener rejects startup traffic before the cgroup backend is attached.
@@ -257,24 +306,32 @@ func (s *UDPRecoveryScheduler) run(ctx context.Context, done chan<- struct{}) {
 }
 
 func (s *UDPRecoveryScheduler) runFallback(ctx context.Context) {
-	timer := time.NewTimer(s.config.FallbackInterval)
-	defer timer.Stop()
+	watchdog := time.NewTicker(s.config.FallbackInterval)
+	defer watchdog.Stop()
+	job := s.maintenanceJob()
+	defer job.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
+		case <-watchdog.C:
+		case <-job.Channel():
+			job.Acknowledge()
 		}
-		result, err := s.backend.SweepUDPRecovery(s.config.MaxIdle, s.config.SweepBudget)
+		if !job.Ready(time.Now()) {
+			continue
+		}
+		result, err := s.sweep()
 		if err != nil && !s.backend.IsClosed() {
 			s.debug("sweep stale UDP recovery entries", err)
 		}
-		delay := s.config.FallbackInterval
-		if err == nil && !result.Complete {
-			delay = s.config.Continuation
-		}
-		timer.Reset(delay)
+		job.Finish(time.Now(), result.Complete, false, err)
 	}
+}
+
+func (s *UDPRecoveryScheduler) maintenanceJob() *MaintenanceJob {
+	return NewMaintenanceJob(MaintenanceSchedule{Watchdog: s.config.FallbackInterval,
+		Continuation: s.config.Continuation, Cooldown: s.config.Continuation, MaxFailures: 5})
 }
 
 func (s *UDPRecoveryScheduler) runEventDriven(ctx context.Context, events <-chan core.UDPReleaseEvent, sweepWake, expiryWake, readerError <-chan struct{}) {
@@ -285,14 +342,13 @@ func (s *UDPRecoveryScheduler) runEventDriven(ctx context.Context, events <-chan
 	defer timer.Stop()
 	watchdog := time.NewTicker(s.config.WatchdogInterval)
 	defer watchdog.Stop()
-	continuation := time.NewTimer(time.Hour)
-	stopUDPRecoveryTimer(continuation)
-	defer continuation.Stop()
+	job := s.maintenanceJob()
+	defer job.Stop()
 	lossFollowup := time.NewTimer(time.Hour)
 	stopUDPRecoveryTimer(lossFollowup)
 	defer lossFollowup.Stop()
 
-	var timerC, continuationC, lossFollowupC, fallbackC <-chan time.Time
+	var timerC, lossFollowupC, fallbackC <-chan time.Time
 	var fallbackTicker *time.Ticker
 	defer func() {
 		if fallbackTicker != nil {
@@ -321,23 +377,23 @@ func (s *UDPRecoveryScheduler) runEventDriven(ctx context.Context, events <-chan
 		}
 	}
 	resetContinuation := func(delay time.Duration) {
-		stopUDPRecoveryTimer(continuation)
-		continuation.Reset(delay)
-		continuationC = continuation.C
+		job.Schedule(time.Now().Add(delay))
 	}
 	clearContinuation := func() {
-		stopUDPRecoveryTimer(continuation)
-		continuationC = nil
+		job.Stop()
 	}
 	runSweep := func(reason string) {
+		if !job.Ready(time.Now()) {
+			return
+		}
 		if passStartedAt.IsZero() {
 			passStartedAt = time.Now()
 		}
-		result, err := s.backend.SweepUDPRecovery(s.config.MaxIdle, s.config.SweepBudget)
+		result, err := s.sweep()
+		job.Finish(time.Now(), result.Complete, false, err)
 		if err != nil {
 			if !s.backend.IsClosed() {
 				s.debug("sweep UDP recovery after "+reason, err)
-				resetContinuation(s.config.FallbackInterval)
 			} else {
 				clearContinuation()
 				passStartedAt, latestFollowupDue = time.Time{}, time.Time{}
@@ -348,7 +404,6 @@ func (s *UDPRecoveryScheduler) runEventDriven(ctx context.Context, events <-chan
 			return
 		}
 		if !result.Complete {
-			resetContinuation(s.config.Continuation)
 			return
 		}
 		clearContinuation()
@@ -383,6 +438,12 @@ func (s *UDPRecoveryScheduler) runEventDriven(ctx context.Context, events <-chan
 		case <-ctx.Done():
 			return
 		case event := <-events:
+			if len(deadlines) >= s.config.QueueSize {
+				s.deadlineOverflows.Add(1)
+				scheduleLossFollowup()
+				runSweep("release deadline backlog overflow")
+				continue
+			}
 			heap.Push(&deadlines, udpRecoveryDeadline{event: event, deadline: time.Now().Add(s.config.MaxIdle)})
 			resetTimer()
 		case <-sweepWake:
@@ -390,8 +451,8 @@ func (s *UDPRecoveryScheduler) runEventDriven(ctx context.Context, events <-chan
 			runSweep("userspace release queue overflow")
 		case <-expiryWake:
 			scheduleLossFollowup()
-		case <-continuationC:
-			continuationC = nil
+		case <-job.Channel():
+			job.Acknowledge()
 			runSweep("partial scan continuation")
 		case <-lossFollowupC:
 			lossFollowupC = nil
@@ -428,6 +489,7 @@ func (s *UDPRecoveryScheduler) runEventDriven(ctx context.Context, events <-chan
 				continue
 			}
 			if drops != lastKernelDrops {
+				s.kernelDrops.Store(drops)
 				lastKernelDrops = drops
 				scheduleLossFollowup()
 				runSweep("kernel release notification loss")

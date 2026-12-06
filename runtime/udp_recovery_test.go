@@ -120,6 +120,9 @@ func TestUDPRecoverySchedulerCoalescesOverflowIntoSweep(t *testing.T) {
 		t.Fatal("overflowed event unexpectedly queued")
 	}
 	waitUDPRecoverySignal(t, overflow)
+	if diagnostics := scheduler.Diagnostics(); diagnostics.UserspaceQueueOverflows != 1 || diagnostics.KernelEventDrops != 0 {
+		t.Fatalf("userspace loss was misclassified: %+v", diagnostics)
+	}
 }
 
 func TestUDPRecoverySchedulerContinuesPartialSweep(t *testing.T) {
@@ -143,6 +146,27 @@ func TestUDPRecoverySchedulerDetectsKernelLoss(t *testing.T) {
 	scheduler.Start(ctx, true)
 	defer scheduler.Stop()
 	backend.drops.Store(1)
+	waitUDPRecoverySignal(t, backend.sweeps)
+	if diagnostics := scheduler.Diagnostics(); diagnostics.KernelEventDrops != 1 || diagnostics.UserspaceQueueOverflows != 0 {
+		t.Fatalf("kernel loss was misclassified: %+v", diagnostics)
+	}
+}
+
+func TestUDPRecoverySchedulerBoundsDeadlineBacklog(t *testing.T) {
+	backend := newTestUDPRecoveryBackend()
+	config := testUDPRecoverySchedule()
+	config.MaxIdle = time.Hour
+	s := NewUDPRecoveryScheduler(backend, config, UDPRecoveryHooks{})
+	s.Start(t.Context(), true)
+	defer s.Stop()
+	deadline := time.Now().Add(time.Second)
+	for s.Diagnostics().DeadlineOverflows == 0 && time.Now().Before(deadline) {
+		s.Enqueue(core.UDPReleaseEvent{SocketCookie: 1})
+		time.Sleep(time.Millisecond)
+	}
+	if s.Diagnostics().DeadlineOverflows == 0 {
+		t.Fatal("deadline backlog was not bounded")
+	}
 	waitUDPRecoverySignal(t, backend.sweeps)
 }
 

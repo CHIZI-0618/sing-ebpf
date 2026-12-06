@@ -72,3 +72,18 @@ func TestUpdateMapPressure(t *testing.T) {
 		t.Fatalf("unexpected pressure exit: active=%v rounds=%d entered=%v exited=%v", active, rounds, entered, exited)
 	}
 }
+
+func TestMaintenanceDeadlineCannotPostponePendingWork(t *testing.T) {
+	job := NewMaintenanceJob(MaintenanceSchedule{})
+	defer job.Stop()
+	first := time.Now().Add(time.Minute)
+	job.Schedule(first)
+	job.Schedule(first.Add(time.Minute))
+	if !job.next.Equal(first) {
+		t.Fatal("new activity postponed cleanup")
+	}
+	job.Schedule(first.Add(-time.Second))
+	if !job.next.Equal(first.Add(-time.Second)) {
+		t.Fatal("earlier deadline did not win")
+	}
+}
