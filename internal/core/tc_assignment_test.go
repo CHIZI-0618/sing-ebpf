@@ -233,21 +233,32 @@ func TestTCPAssignmentConsumeFallbackAndGeneration(t *testing.T) {
 }
 
 func TestTCPAssignmentConcurrentPublicationAndConsumption(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		t.Run(fmt.Sprintf("force_lookup_only=%v", fallback), func(t *testing.T) {
+			testTCPAssignmentConcurrentPublicationAndConsumption(t, fallback)
+		})
+	}
+}
+
+func testTCPAssignmentConcurrentPublicationAndConsumption(t *testing.T, fallback bool) {
+	t.Helper()
 	backend := newTestAssignmentBackend(t)
+	if fallback {
+		backend.flowStore.assignment.consumeMode.Store(mapLookupAndDeleteUnsupported)
+	}
 	source := netip.MustParseAddrPort("192.0.2.20:41012")
 	destination := netip.MustParseAddrPort("198.51.100.20:443")
 	_, _ = backend.LookupAssignment(ProtocolTCP, source, destination, 0, true)
-	if backend.flowStore.assignment.consumeMode.Load() != mapLookupAndDeleteSupported {
-		t.Skip("atomic lookup-and-delete is unavailable")
-	}
+	atomicConsume := backend.flowStore.assignment.consumeMode.Load() == mapLookupAndDeleteSupported
 	key, err := makeTCAssignKey(ProtocolTCP, source, destination, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const count = 256
 	// Every published value has a unique identity. Concurrent consumers may
-	// miss replaced entries, but must never observe one publication twice or
-	// read a value pieced together from different updates.
+	// miss replaced entries, but must never read a value pieced together from
+	// different updates. Atomic consumers must not take a publication twice;
+	// the lookup-only fallback deliberately allows repeated observations.
 	start := make(chan struct{})
 	errorsFound := make(chan error, 4)
 	consumed := make(chan uint64, 4*count)
@@ -290,7 +301,7 @@ func TestTCPAssignmentConcurrentPublicationAndConsumption(t *testing.T) {
 	close(consumed)
 	seen := make(map[uint64]bool)
 	for generation := range consumed {
-		if seen[generation] {
+		if atomicConsume && seen[generation] {
 			t.Fatalf("publication %d consumed twice", generation)
 		}
 		seen[generation] = true
@@ -298,7 +309,7 @@ func TestTCPAssignmentConcurrentPublicationAndConsumption(t *testing.T) {
 	// At least the final publication can be consumed even if the scheduler
 	// ran both readers before either writer.
 	if value, err := backend.LookupAssignment(ProtocolTCP, source, destination, 0, true); err == nil {
-		if seen[value.Generation] {
+		if atomicConsume && seen[value.Generation] {
 			t.Fatalf("final publication %d consumed twice", value.Generation)
 		}
 		seen[value.Generation] = true
@@ -307,6 +318,12 @@ func TestTCPAssignmentConcurrentPublicationAndConsumption(t *testing.T) {
 	}
 	if len(seen) == 0 {
 		t.Fatal("no publication was consumed")
+	}
+	if !atomicConsume {
+		value, err := backend.LookupAssignment(ProtocolTCP, source, destination, 0, false)
+		if err != nil || (value.Generation != count && value.Generation != 2*count) {
+			t.Fatalf("lookup-only consumer deleted the final publication: value=%+v err=%v", value, err)
+		}
 	}
 }
 

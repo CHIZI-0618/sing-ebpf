@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"testing"
 )
 
@@ -58,12 +59,15 @@ func TestTCPAssignmentSYNConsumeIntegration(t *testing.T) {
 				if value := lookup(true); value.Generation != first.Generation {
 					t.Fatalf("retransmission changed generation: before=%+v after=%+v", first, value)
 				}
-				if !fallback && backend.flowStore.assignment.consumeMode.Load() != mapLookupAndDeleteSupported {
-					t.Fatal("kernel must support atomic HASH consumption in this profile")
+				selection := backend.Selections()["tcp_assignment_consume"]
+				if expected := os.Getenv("SING_EBPF_TEST_TCP_CONSUME"); !fallback && expected != "" && selection.Selected != expected {
+					t.Fatalf("consume selection=%+v, want %s", selection, expected)
 				}
+				lookupOnly := backend.flowStore.assignment.consumeMode.Load() == mapLookupAndDeleteUnsupported
+				t.Logf("actual TCP consume backend: %s", selection.Selected)
 				packet[flagsOffset] = 0x10 // ACK/data must not recreate consumed setup metadata.
 				publish()
-				if fallback {
+				if lookupOnly {
 					if value := lookup(false); value.Generation != first.Generation {
 						t.Fatal("lookup-only fallback changed the retained incarnation")
 					}
@@ -80,7 +84,7 @@ func TestTCPAssignmentSYNConsumeIntegration(t *testing.T) {
 				}
 				packet[flagsOffset] = 0x02 // A delayed SYN can publish setup metadata again.
 				publish()
-				if value := lookup(true); !fallback && value.Generation == first.Generation {
+				if value := lookup(true); !lookupOnly && value.Generation == first.Generation {
 					t.Fatal("republished assignment reused the consumed generation")
 				}
 				var returnAfter tcReturnValue

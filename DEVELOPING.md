@@ -208,6 +208,9 @@ consumption nor retransmission may remove its return route. TCP never deletes
 the UDP listener mirror. The `tcp_assignment_consume` selection remains
 unverified until a real command succeeds, misses, or selects the unsupported
 fallback; ordinary read-only lookups do not verify it.
+The pinned 5.10 guest must exercise the actual HASH lookup-only fallback; 6.6
+and newer test guests must exercise atomic consumption. These CI expectations
+do not replace runtime command detection.
 
 These fallbacks are kernel-capability compatibility, not transitional API
 compatibility. Keep them while supported Linux and Android kernels may select

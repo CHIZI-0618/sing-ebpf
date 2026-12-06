@@ -7,6 +7,13 @@ ip link set dev lo up
 export SING_EBPF_INTEGRATION=1
 export PATH="$PWD/.kernel-tests/bin:$PATH"
 
+# These are expectations for pinned test guests, not production version gates.
+# The 5.10 HASH rejects atomic consume; newer guests must exercise that command.
+case "$(uname -r)" in
+  5.10.*) export SING_EBPF_TEST_TCP_CONSUME=lookup_only ;;
+  6.6.*|6.12.*|6.18.*|7.*) export SING_EBPF_TEST_TCP_CONSUME=lookup_and_delete ;;
+esac
+
 # These controlled guests must execute selected positive and negative
 # contracts. A skipped test or empty selection is not compatibility evidence.
 run_required() {
