@@ -1,110 +1,101 @@
-# eBPF decision boundary
+# Decision model
 
-`sing-ebpf` is a data-plane library. Its policy boundary is the final action
-performed by the kernel program:
+sing-ebpf accepts final actions:
 
-- `DecisionPass`: leave the packet or socket operation alone;
-- `DecisionIntercept`: redirect or assign it to the eBPF listener.
+- `DecisionPass` leaves the operation untouched.
+- `DecisionIntercept` redirects or assigns it to the consumer's listener.
 
-The library must not know why an action was selected. Concepts such as DNS
-mode, FakeIP, route rule-sets, private-address policy, package names, or
-sing-box configuration compatibility belong to sing-box. sing-box compiles
-those inputs into action rules before updating the eBPF data plane.
+The consumer interprets configuration and compiles application policy into
+`ActionPolicy`. The library validates generic match/action inputs and compiles
+them into the native map ABI. It does not interpret DNS modes, address mappings,
+rule sets, private-address policy or package names.
 
-The generic rule primitives in `decision.go` are deliberately limited to the
-match key and the final action. A rule does not carry an `include`, `exclude`,
-`bypass`, or `hijack` meaning. Those are sing-box policy concepts.
+## Policy inputs
 
-## Consumer integration contract
+The public types and `CompileActionPolicy` are exposed by `api.go`; their
+implementation is in `internal/core/decision.go` and
+`internal/core/policy_compiler.go`.
 
-The `ActionPolicy` shape is a transport for final actions, not a second
-configuration schema. The consumer must construct only the fields supported by
-the selected data planes:
+| Scope | Match primitives |
+| --- | --- |
+| Local | UID range, destination CIDR, protocol and destination port |
+| Shared | Source CIDR, source MAC, destination CIDR, protocol and destination port |
 
-| Scope | Supported final-action inputs | Owned by the consumer |
+Local source selectors and shared UID selectors are rejected. Protocol and
+address-family enablement belong to backend configuration. A consumer must not
+pass disabled-scope policy into an unrelated path.
+
+`ActionScope.Default` is the unmatched UID/source action. Its zero value is
+`DecisionPass`. Adding an intercept rule does not implicitly change the default.
+For example, an allow-list consumer uses a pass default and explicit intercept
+ranges; a deny-list consumer uses an intercept default and explicit pass ranges.
+
+## Precedence
+
+Path-specific protocol, address-family, fragment, service-traffic and safety
+gates apply before policy. Self-bypass is part of those gates.
+
+Within the eligible traffic:
+
+1. Destination intercept prefixes force interception.
+2. Priority port actions apply.
+3. UID or shared source decisions apply.
+4. Port actions with `AfterSelectors` apply.
+5. Destination pass prefixes apply.
+
+Matching UID pass ranges subtract from intercept ranges. Shared source CIDR and
+MAC intercept matches are alternatives: a match in either dimension selects
+the packet, but a matching pass decision in either dimension wins at the
+selector stage. Destination interception and priority port actions precede that
+stage.
+
+Local and shared destination sets are independent and support multiple prefixes
+per address family. Port 53 has no special meaning in native code.
+
+For an enabled ICMP echo responder, `CIDRDecision.EchoReply` limits answers to
+intercept destination prefixes carrying that flag. If none of a scope's
+intercept prefixes for an address family carries it, all intercept prefixes
+of that family are eligible. It is invalid on source or pass decisions.
+
+## Runtime updates
+
+Static UID, source, port and force-intercept policy is supplied when preparing
+a backend. Changing these inputs requires replacing the backend.
+
+The destination-update methods replace only the destination **pass** set:
+
+| Backend | Method |
+| --- | --- |
+| Cgroup | `UpdateDestinationDecisions` |
+| Local socket assignment | `UpdateLocalDestinationDecisions` |
+| Shared socket assignment | `UpdateSharedDestinationDecisions` |
+| Shared packet rewrite | `UpdateDestinationDecisions` |
+
+Supply the complete replacement set, including any static pass prefixes that
+must remain. Intercept entries are rejected. An empty set clears the mutable
+pass policy; it does not remove immutable force-intercept prefixes.
+
+The library checks capacity and LPM-update safety and performs rollback on
+failure. A failed internal rollback invalidates the backend and requires
+rebuilding it. A consumer updating several backends owns the transaction across
+those owners; one backend's successful update does not prove that the whole
+consumer policy has been applied.
+
+Topology/host-address reconciliation, listener registration and flow lifecycle
+operations are separate mechanism APIs, not general policy mutation.
+Process tracking likewise receives final UID actions rather than application
+configuration.
+
+## Ownership
+
+| Concern | Consumer | sing-ebpf |
 | --- | --- | --- |
-| local | UID, destination CIDR, destination port | UID/package selection, DNS/FakeIP/private/rule-set priority |
-| shared | source CIDR, source MAC, destination CIDR, destination port | downstream selection and source-policy meaning |
+| Configuration defaults and application meaning | Owns | Does not interpret |
+| Translation to final match/action inputs | Owns | Validates inputs |
+| Compilation into BPF map ABI | Supplies inputs | Owns |
+| Programs, maps, attachment and kernel fallback | Uses lifecycle owners | Owns |
+| Listeners, routing decisions and application sessions | Owns | Supplies mechanism operations |
+| Map metadata and resource diagnostics | Presents results | Owns measurements and semantics |
 
-The library validates scope constraints, actions, ranges, prefixes, protocols,
-capacities and ABI constraints. Consumers translate their own options but must
-not duplicate library validation or pass disabled-scope policy into unrelated
-paths. Local/shared force-prefix sets are independent and may each contain
-multiple IPv4/IPv6 prefixes.
-
-Port actions encode pass/intercept plus `AfterSelectors`. Priority ports run
-before UID/source selectors; after-selector ports run after them but before
-destination bypass. There is no native DNS mode or port-53 special case.
-
-`ActionScope.Default` is the explicit unmatched UID/source action in both
-scopes. Matching source CIDR/MAC pass actions take precedence over intercept
-actions; an intercept match in either dimension selects the packet. UID pass
-ranges likewise subtract from overlapping intercept ranges. Merely adding an
-intercept rule never changes the unmatched action. A consumer implementing an
-include list must set `Default: DecisionPass` explicitly. Protocol enablement
-belongs only to backend configuration, not to `ActionPolicy`.
-
-## Runtime status
-
-All four data paths now have action-level update entry points:
-
-1. cgroup socket hooks: `CgroupBackend.UpdateDestinationDecisions`;
-2. local socket assignment: `TCBackend.UpdateLocalDestinationDecisions`;
-3. shared TC socket assignment: `TCBackend.UpdateSharedDestinationDecisions`;
-4. shared packet rewrite: `SharedPacketRewriteBackend.UpdateDestinationDecisions`.
-
-The process tracker likewise accepts `UIDDecision` values and a final default
-action. Dynamic rule-set changes are compiled by sing-box into canonical
-destination `pass` decisions before they cross this boundary. The library
-keeps transactional map replacement, default action handling, self-bypass,
-flow cleanup, and capability-selected fallback behavior.
-
-The selector-based API has been removed. The root package intentionally exposes
-only final-action policy construction and action-level runtime updates. This
-prevents downstream callers from accidentally treating the library as a
-second sing-box configuration compiler. Static action policy is constructed
-when a backend is prepared; a configuration reload should replace that
-backend/inbound rather than mutate selector state in place.
-
-The mutable destination-action entry points are deliberately narrower: they
-are for sing-box's dynamic rule-set pass updates only. They replace the
-destination pass map transactionally and do not reinterpret DNS, FakeIP,
-private-address, UID, package, MAC, or port configuration. Process tracking
-also receives only final UID actions and is enabled by sing-box according to
-its `router.NeedFindProcess()` decision.
-
-### Runtime mutation rule
-
-An exported update method is not a promise that every field in `ActionPolicy`
-is mutable. Backends accept immutable hook capabilities, listener endpoints,
-map capacities, and static UID/source/port actions at construction time. The
-only supported post-start update is a destination CIDR list containing final
-`DecisionPass` actions, and it is intentionally exposed as a narrow
-destination-update method on each backend. A caller that needs any other
-change must construct a new backend and atomically replace the consumer's
-inbound. This keeps policy compilation in sing-box and prevents a future
-method from accidentally becoming a second, partially implemented
-configuration API.
-
-## Ownership matrix
-
-| Concern | sing-box | sing-ebpf |
-| --- | --- | --- |
-| JSON/config validation | yes | no |
-| DNS/FakeIP/rule-set meaning | yes | no |
-| UID/package/MAC/CIDR/port priority | yes | no |
-| Compile a final pass/intercept decision | yes | no |
-| BPF map key ABI and updates | no | yes |
-| cgroup/TC attachment and fallback | no | yes |
-| socket assignment, packet rewrite and cleanup | no | yes |
-| one-shot runtime/occupancy diagnostics | no | yes |
-
-Data-plane parameters that are required to execute an action remain library
-inputs: listener descriptors, redirect prefixes, interfaces, cgroup path,
-map capacities, and network-generation state. They are not policy decisions.
-
-The migration is intentionally ordered by blast radius: cgroup first, then
-local socket assignment, shared TC socket assignment, and finally shared packet rewrite. A
-path is not considered migrated merely because its Go type contains
-`Decision`; its native program must consume action-valued maps and its tests
-must prove pass/intercept behavior for overlapping rules and update rollback.
+See [Architecture](ARCHITECTURE.md) for lifecycle requirements and
+[Data paths](docs/data-paths.md) for delivery behavior.

@@ -1,6 +1,6 @@
 //go:build with_ebpf && (linux || android)
 
-// Package singebpf provides experimental Linux and Android eBPF data-plane
+// Package singebpf provides Linux and Android eBPF data-plane
 // mechanisms for transparent TCP and UDP redirection.
 //
 // The package owns BPF sources and generated objects, their Go/C ABI, maps,
@@ -23,6 +23,11 @@
 // semantics such as DNS modes, FakeIP, rule sets, package names, outbound
 // selection, or UDP session handling. Those responsibilities belong to the
 // consumer.
+//
+// The package requires the with_ebpf build tag. Its API is experimental;
+// consumers must pin the module version and use the objects shipped with it.
+// ProbeKernel provides non-attaching capability and object-load checks;
+// successful runtime operations determine the effective backend selections.
 //
 // Raw BPF maps, programs, and file descriptors remain internal implementation
 // details. Consumers receive lifecycle owners and value-level operations, and

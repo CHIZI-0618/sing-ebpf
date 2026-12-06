@@ -1,7 +1,5 @@
 //go:build with_ebpf && (linux || android)
 
-// Package runtime owns the Linux network resources that attach eBPF backends
-// to interfaces and deliver selected traffic to userspace.
 package runtime
 
 import (

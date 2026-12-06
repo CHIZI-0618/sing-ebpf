@@ -3,6 +3,11 @@
 This document records the dependency boundary, resource ownership, ABI rules,
 and release gate for the standalone `sing-ebpf` module.
 
+Mechanism details are in [Data paths](docs/data-paths.md), deployment requirements
+in [Platform requirements](docs/platforms.md), and measurement semantics in
+[Diagnostics](docs/diagnostics.md). Application-specific adapter guidance belongs
+in [Consumer integration](docs/integrations/sing-box.md), not the generic API.
+
 ## Dependency direction
 
 The module may depend directly on upstream releases of:
@@ -25,7 +30,7 @@ interpreting their own configuration and route rules.
 | Path | Root package owns | `runtime` owns | Consumer owns |
 | --- | --- | --- | --- |
 | local cgroup | object selection, token/original maps, redirect routes, cgroup links, release cleanup | UDP recovery deadlines, loss recovery and bounded scan scheduling | listeners, accepted TCP metadata, UDP NAT/session state, release-event reader, UID/package policy |
-| local socket assignment | programs/maps, scoped policy, assignment/return state, cookie self-bypass | default-interface attachment, private-netns netkit/veth delivery and routing, reconciliation | namespace lifetime, listeners/sessions, process metadata, interface events, diagnostics |
+| local socket assignment | programs/maps, scoped policy, assignment/return state, storage/cookie self-bypass | default-interface attachment, private-netns netkit/veth delivery and routing, reconciliation | namespace lifetime, listeners/sessions, process metadata, interface events, diagnostics |
 | shared socket assignment | programs/maps, assignments, return routes, source policy | downstream attachment, isolated netkit/veth delivery, private policy routing, reconciliation | namespace lifetime, listeners, shared-source metadata, TCP/UDP handling |
 | shared packet rewrite | rewrite programs/maps, flow lookup/update and counters | downstream attachment, `route_localnet`, health and rollback | token listeners, userspace flow lifecycle, policy translation, warning presentation |
 
@@ -105,7 +110,7 @@ The generic TC attachment primitives and TCX capability cache are shared by
 these two runtimes inside the standalone module. Do not duplicate them or move
 only `tc_netlink.go` as a public helper package.
 
-## Stable consumer surface
+## Consumer surface
 
 A consumer adapter should consume only:
 
@@ -134,12 +139,13 @@ the result. Consumers must not recreate this metadata from kernel map names.
 
 `MapOccupancy.Metadata` describes purpose, lifecycle, observation method and
 pressure thresholds. `non_observable` means occupancy cannot be safely
-enumerated for that map type; it is not a health failure. Thresholds apply only
-to observable admission-critical state, not fixed configuration, kernel-owned
-socket storage or managed eviction caches. Kernel map names are labels and
+enumerated for that map type; it is not a health failure. Thresholds apply to
+observable runtime state outside managed eviction caches. `admission_critical`
+separately identifies whether exhaustion can reject new work. Fixed configuration
+and kernel-owned socket storage are neutral. Kernel map names are labels and
 must fit the 15-byte kernel limit; they are not diagnostic classification keys.
 
-`SocketRegistry` and the helpers in `socket_lifecycle.go` provide the generic
+`SocketRegistry` and the public socket lifecycle helpers provide the generic
 socket lifecycle boundary. Register a bound packet socket or listener after
 successful creation; use the dialer's control callback for outbound sockets
 that must be visible before connect. The consumer retains failed-dial rollback,

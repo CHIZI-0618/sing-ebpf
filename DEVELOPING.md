@@ -29,6 +29,7 @@ is always consumer → sing-ebpf.
 | root package | Public value types, policy compilation, backend façades, flow operations, and capability results |
 | `runtime/` | TC/TCX attachment, netkit/veth and sysctl ownership, topology reconciliation, recovery scheduling, health, and rollback |
 | `testing/checksumoffload/` | Real-NIC checksum and segmentation-offload verification tool |
+| `docs/` | Mechanism references, platform requirements, diagnostics, consumer integration and design proposals |
 
 Raw kernel handles must stay below `internal/core`. Adding a public accessor to
 an `ebpf.Map`, `ebpf.Program`, link FD, filter handle, or netlink resource is a
@@ -177,7 +178,7 @@ The ordinary cgroup hook attach may still use the legacy-exclusive fallback
 after querying for an existing owner, but only for the interception backend
 (which has no other fallback) and the self-bypass hooks in an exclusive process
 cgroup. The only existing owner it replaces, and only for the interception
-backend, is a pass-through recognized in `cgroup_netd.go`: the lone owner of a
+backend, is a pass-through recognized in `internal/core/cgroup_netd.go`: the lone owner of a
 hook in single-program or override mode whose translated instructions reduce to
 `r0 = 1; exit`. Names, BTF and pins vary across netd builds and are consulted
 only when the kernel withholds the instructions. The replacement and the
@@ -349,8 +350,8 @@ The privileged matrix should cover all affected combinations:
 
 Android vendor behavior, netd coexistence, SELinux, cgroup delegation, raw-IP
 rmnet framing, hotspot transitions, and power/wakeup behavior require a real
-device. Packet rewrite and checksum changes additionally require the physical
-NIC procedure in `testing/checksumoffload`; veth/virtio tests cannot expose
+device. Packet rewrite and checksum changes additionally require the
+[physical-NIC procedure](docs/checksum-offload.md); veth/virtio tests cannot expose
 firmware offload defects.
 
 Record the exact kernel, device, build fingerprint, configuration, selected
@@ -406,9 +407,12 @@ semantics without changing a function signature.
 
 ## Documentation and release gate
 
-Update README/architecture/development documentation when ownership, a public
-API, a fallback, a runtime path, or the generated toolchain changes. Consumer
-documentation owns application configuration and user-visible behavior.
+Update the relevant architecture, data-path, platform, diagnostic or development
+reference when its contract changes. Keep README as the short entry point.
+Consumer documentation owns application configuration and operational guidance;
+implementation and adapter-maintenance details live here under `docs/`.
+Design proposals must state that they are unimplemented and stay separate from
+current capability claims. Keep user documentation translations synchronized.
 
 Before publishing a library revision, require:
 
@@ -455,10 +459,9 @@ Benchmark without concurrent compilation:
 and as root here:
 `SING_EBPF_INTEGRATION=1 go test -tags with_ebpf,ebpf_integration ./internal/core -run '^$' -bench BenchmarkTCSharedSteadyFlow`.
 
-On development WSL x86-64, eight-packet loopback receive metadata reuse reduced
-10 allocations/~968 B to 8 allocations/~516–521 B per batch. TC timestamp
-coalescing measured 115–118 kernel ns/packet versus 113–120 before: no clear
-single-core speedup. These are not real-device throughput or latency claims.
+Keep benchmark results with the exact revisions, toolchain, workload and target
+environment in release or measurement reports. One-off WSL microbenchmarks are
+not a standing end-to-end latency or Android throughput guarantee.
 
 ### Selection and diagnostic contracts
 
