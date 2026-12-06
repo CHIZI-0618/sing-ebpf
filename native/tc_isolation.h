@@ -4,6 +4,7 @@
 // Only L2 framing changes at this boundary. IP addresses, transport ports and
 // transport checksums remain untouched in both directions.
 #define SB_TC_DELIVERY_MAGIC 0x53425443U
+#define SB_TC_DELIVERY_UDP_LOOKUP 1U
 #define SB_TC_RETURN_ETHERNET 0x100U
 // Requests the assignment record; never part of the stored return owner.
 #define SB_TC_REDIRECT_RECORD 0x200U
@@ -70,7 +71,8 @@ INLINE __u32 assignment_record(const struct sb_tc_assign_key *flow, __u8 tcp_fla
         ? SB_TC_REDIRECT_RECORD : 0U;
 }
 
-INLINE int deliver_isolated(struct __sk_buff *skb, const struct sb_tc_control *control, bool ethernet) {
+INLINE int deliver_isolated(struct __sk_buff *skb, const struct sb_tc_control *control, bool ethernet,
+    bool udp_lookup) {
     if (ethernet) {
         if (skb_store_bytes(skb, 0U, control->delivery_mac, 6U, 0U) != 0) return TC_ACT_SHOT;
     } else {
@@ -80,6 +82,7 @@ INLINE int deliver_isolated(struct __sk_buff *skb, const struct sb_tc_control *c
             skb_store_bytes(skb, 0U, &header, sizeof(header), 0U) != 0) return TC_ACT_SHOT;
     }
     skb->cb[0] = SB_TC_DELIVERY_MAGIC;
+    skb->cb[1] = udp_lookup ? SB_TC_DELIVERY_UDP_LOOKUP : 0U;
     return redirect((int)control->delivery_ifindex, 0U);
 }
 
@@ -136,7 +139,7 @@ NOINLINE int redirect_isolated(struct __sk_buff *skb, const struct sb_tc_control
     }
     refresh_tc_activity(&existing->last_seen_ns, now);
 
-    if (!record) return deliver_isolated(skb, control, ethernet);
+    if (!record) return deliver_isolated(skb, control, ethernet, false);
 
     struct sb_tc_assign_value *previous = map_lookup(&tc_assignment, flow);
     struct sb_tc_assignment_claim *existing_claim = map_lookup(&tc_assignment_claim, flow);
@@ -154,11 +157,15 @@ NOINLINE int redirect_isolated(struct __sk_buff *skb, const struct sb_tc_control
         .network_generation = control->network_generation,
     };
     __builtin_memcpy(assignment.source_mac, value.destination_mac, 6U);
+    struct sb_tc_assign_value udp_published_value = assignment;
+    bool udp_published_value_valid = false;
     if (previous != 0 && previous->socket_cookie == cookie && previous->ifindex == value.ifindex &&
         previous->path == path && previous->source_mac_valid == assignment.source_mac_valid &&
         previous->network_generation == assignment.network_generation &&
         source_mac_equal(previous->source_mac, assignment.source_mac)) {
         refresh_tc_activity(&previous->last_seen_ns, now);
+		udp_published_value = *previous;
+		udp_published_value_valid = true;
 	} else {
         struct sb_tc_assignment_claim claim = {
             .socket_cookie = cookie, .generation = assignment.generation,
@@ -188,36 +195,35 @@ NOINLINE int redirect_isolated(struct __sk_buff *skb, const struct sb_tc_control
 			increment_stat(SB_TC_STAT_ASSIGNMENT_UPDATE_FAILURE);
 			return TC_ACT_SHOT;
 		}
+		udp_published_value = assignment;
+		udp_published_value_valid = true;
 		map_delete(&tc_assignment_claim, flow);
     }
+    bool udp_lookup = false;
     if (flow->protocol == IPPROTO_UDP_VALUE) {
         struct sb_tc_assign_key lookup_key = *flow;
         lookup_key.interface_index = 0U;
-        struct sb_tc_assign_value *published = map_lookup(&tc_assignment, flow);
-        if (published != 0) map_update(&tc_udp_lookup, &lookup_key, published, BPF_ANY);
+        // Reuse the assignment value already inspected above instead of
+        // performing a second assignment lookup for every UDP datagram.
+        if (udp_published_value_valid &&
+            map_update(&tc_udp_lookup, &lookup_key, &udp_published_value, BPF_ANY) == 0) {
+            udp_lookup = true;
+        }
     }
-    return deliver_isolated(skb, control, ethernet);
+    return deliver_isolated(skb, control, ethernet, udp_lookup);
 }
 
 INLINE int isolated_delivery(struct __sk_buff *skb, bool legacy, bool udp_only, bool defer_udp_lookup) {
     const struct sb_tc_control *control = load_control();
     if (control == 0 || control->enabled == 0U || skb->cb[0] != SB_TC_DELIVERY_MAGIC) return TC_ACT_SHOT;
+    bool udp_lookup = defer_udp_lookup && skb->cb[1] == SB_TC_DELIVERY_UDP_LOOKUP;
     skb->cb[0] = 0U;
+    skb->cb[1] = 0U;
     struct sb_tc_assign_key flow;
     __u8 mac[6];
     if (parse_flow(skb, control, SB_TC_FLAG_LOCAL_IPV6 | SB_TC_FLAG_SHARED_IPV6,
             true, false, &flow, mac, 0) != SB_TC_PARSE_FLOW) return TC_ACT_SHOT;
-    if (defer_udp_lookup && flow.protocol == IPPROTO_UDP_VALUE) {
-		struct sb_tc_assign_key lookup_key = flow;
-		lookup_key.interface_index = 0U;
-		struct sb_tc_assign_value *published = map_lookup(&tc_udp_lookup, &lookup_key);
-		if (published == 0 || published->network_generation != control->network_generation) {
-			// The tuple was not published for SK_LOOKUP (for example after a
-			// bounded map admission failure); retain the proven TC lookup.
-			defer_udp_lookup = false;
-		}
-	}
-	if (defer_udp_lookup && flow.protocol == IPPROTO_UDP_VALUE) {
+    if (udp_lookup && flow.protocol == IPPROTO_UDP_VALUE) {
         // The mark selects the private namespace's local route. Socket
         // selection then runs at its SK_LOOKUP hook, where the registered UDP
         // listener is assigned without the TC sk_lookup_udp path.
