@@ -236,6 +236,11 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if skLookupReady && d.delivery.udpLookupMode != "sk_lookup" {
 		t.Logf("UDP SK_LOOKUP attach fell back to %s (%s)", d.delivery.udpLookupMode, d.delivery.udpLookupFallback)
 	}
+	selection := d.delivery.deliverySelection.Selected
+	t.Logf("isolated delivery_link=%s", selection)
+	if want := os.Getenv("SING_EBPF_TEST_DELIVERY_LINK"); want != "" && selection != want {
+		t.Fatalf("delivery selection=%+v, want %s", d.delivery.deliverySelection, want)
+	}
 	t.Logf("UDP listener=%s sk_lookup_ready=%v delivery_mode=%s fallback=%s", backend.UDPListenerLookupMode(), skLookupReady, d.delivery.udpLookupMode, d.delivery.udpLookupFallback)
 	if err = backend.Enable(); err != nil {
 		t.Fatal(err)
@@ -459,6 +464,9 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		}
 		if changed, err := d.repairInfrastructure(); err != nil || !changed {
 			t.Fatalf("%s not repaired: changed=%v err=%v", fault, changed, err)
+		}
+		if want := os.Getenv("SING_EBPF_TEST_DELIVERY_LINK"); want != "" && d.delivery.deliverySelection.Selected != want {
+			t.Fatalf("%s changed delivery backend: %+v, want %s", fault, d.delivery.deliverySelection, want)
 		}
 		if healthy, err := d.healthCheck(localInterface, sharedInterfaces, nil); err != nil || !healthy {
 			t.Fatalf("%s unhealthy after repair: %v", fault, err)

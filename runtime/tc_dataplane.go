@@ -105,6 +105,7 @@ type tcInterfaceAttachment struct {
 }
 
 type tcDeliveryLink struct {
+	deliverySelection  commonEBPF.BackendSelection
 	udpLookupSelection *commonEBPF.BackendSelection
 	namespace          *TCNamespace
 	returnFilter       *netlink.BpfFilter

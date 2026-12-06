@@ -45,7 +45,7 @@ func tcDeliveryMACAddress(link netlink.Link) (commonEBPF.MACAddress, bool) {
 	return address, true
 }
 
-func nextTCVethNames() (string, string, error) {
+func nextTCDeliveryNames() (string, string, error) {
 	for range 1024 {
 		sequence := tcVethSequence.Add(1)
 		suffix := fmt.Sprintf("%04x%04x", uint32(os.Getpid())&0xffff, sequence&0xffff)

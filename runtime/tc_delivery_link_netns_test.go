@@ -3,6 +3,8 @@
 package runtime
 
 import (
+	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -12,8 +14,74 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// deliveryPairLeftBehind names the delivery veth ends still present, using the
-// prefixes nextTCVethNames allocates from.
+// The NETKIT-enabled CI profiles require a real candidate to finish setup,
+// then inject failure before publication. Its filters, SK_LOOKUP link and pair
+// must be released before veth is created in the same namespace.
+func TestTCNetkitSetupFallbackIntegration(t *testing.T) {
+	enterTestNetworkNamespace(t)
+	n, err := NewTCNamespace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	policy, err := commonEBPF.CompileActionPolicy(commonEBPF.ActionPolicy{
+		Local: commonEBPF.ActionScope{Default: commonEBPF.DecisionIntercept},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := commonEBPF.PrepareTC(commonEBPF.TCConfig{
+		ListenerPort: 65530, EnableLocal: true, EnableIPv4: true, EnableTCP: true,
+		EnableUDP: true, Policy: policy, AssignmentCapacity: 32,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	d := &tcDataPlane{namespace: n, backend: backend, priority: defaultTCPriority, replyMTU: 1500}
+	var candidate *tcDeliveryLink
+	injected := errors.New("injected netkit setup failure")
+	selected, err := selectTCDeliveryLink(func(kind string) (*tcDeliveryLink, error) {
+		owner, createErr := d.createIsolatedTCDeliveryCandidate(kind)
+		if kind == "netkit" {
+			if createErr != nil {
+				closeErr := owner.Close()
+				if os.Getenv("SING_EBPF_TEST_DELIVERY_LINK") == "netkit" || closeErr != nil {
+					t.Fatalf("required netkit candidate failed: %v; cleanup: %v", createErr, closeErr)
+				}
+				t.Skipf("netkit unavailable: %v", createErr)
+			}
+			candidate = owner
+			return owner, injected
+		}
+		if !candidate.IsClosed() {
+			t.Fatal("veth created before the netkit candidate was closed")
+		}
+		return owner, createErr
+	})
+	if selected != nil {
+		defer selected.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected.redirect.Type() != "veth" || selected.deliverySelection.Selected != "veth" ||
+		len(selected.deliverySelection.FallbackAttempts) != 1 {
+		t.Fatalf("fallback=%+v", selected.deliverySelection)
+	}
+	if healthy, err := selected.healthyIsolated(defaultTCPriority); err != nil || !healthy {
+		t.Fatalf("fallback health=%v err=%v", healthy, err)
+	}
+	if err = selected.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if left := deliveryPairLeftBehind(t); len(left) != 0 {
+		t.Fatalf("failed netkit candidate leaked links: %v", left)
+	}
+}
+
+// deliveryPairLeftBehind names delivery-link ends still present, using the
+// prefixes nextTCDeliveryNames allocates from.
 func deliveryPairLeftBehind(t *testing.T) []string {
 	t.Helper()
 	links, err := netlink.LinkList()
@@ -31,7 +99,7 @@ func deliveryPairLeftBehind(t *testing.T) []string {
 }
 
 // TestCreateTCDeliveryLinkRemovesThePairWhenTheLookupFails covers the step
-// between creating the delivery veth and having a handle on it.
+// between creating the delivery pair and having a handle on it.
 //
 // LinkAdd has already put the pair in the kernel by then. If the lookup that
 // follows fails, the cleanup is the only thing that can remove it, and it can
@@ -77,7 +145,7 @@ func TestCreateTCDeliveryLinkRemovesThePairWhenTheLookupFails(t *testing.T) {
 
 // TestCreateTCDeliveryLinkRemovesThePairWhenAttachingFails covers the same
 // property at return-filter attachment. An empty backend has no return program,
-// so attaching fails before namespace configuration and must still remove veth.
+// so attaching fails before namespace configuration and must still remove the pair.
 func TestCreateTCDeliveryLinkRemovesThePairWhenAttachingFails(t *testing.T) {
 	enterTestNetworkNamespace(t)
 	n, err := NewTCNamespace()

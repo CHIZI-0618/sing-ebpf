@@ -20,7 +20,7 @@ import (
 // the host end keeps the address and MTU the runtime created it with.
 //
 // The netns tests cannot cover this, because udevd never sees the devices of
-// another network namespace. It adds a veth to the host while it runs, so it
+// another network namespace. It adds a delivery pair to the host while it runs, so it
 // only runs on request.
 func TestTCDeliveryLinkSurvivesUdev(t *testing.T) {
 	if os.Getenv("SING_EBPF_HOST_UDEV") != "1" {

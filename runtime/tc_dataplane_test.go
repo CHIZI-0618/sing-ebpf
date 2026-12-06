@@ -5,6 +5,7 @@ package runtime
 import (
 	"errors"
 	"net"
+	"os"
 	"slices"
 	"testing"
 
@@ -150,8 +151,8 @@ func TestTCXUnsupportedError(t *testing.T) {
 	}
 }
 
-func TestTCVethNamesFitLinuxLimit(t *testing.T) {
-	redirectName, deliveryName, err := nextTCVethNames()
+func TestTCDeliveryNamesFitLinuxLimit(t *testing.T) {
+	redirectName, deliveryName, err := nextTCDeliveryNames()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +161,70 @@ func TestTCVethNamesFitLinuxLimit(t *testing.T) {
 	}
 	if redirectName == deliveryName {
 		t.Fatal("delivery link names are identical")
+	}
+}
+
+func TestTCDeliverySelectionFallsBackToVeth(t *testing.T) {
+	preferredErr := errors.New("netkit is unavailable")
+	preferred := &tcDeliveryLink{}
+	fallback := &tcDeliveryLink{}
+	selected, err := selectTCDeliveryLink(func(kind string) (*tcDeliveryLink, error) {
+		if kind == "netkit" {
+			return preferred, preferredErr
+		}
+		return fallback, nil
+	})
+	if err != nil || selected != fallback {
+		t.Fatalf("selected=%p err=%v, want veth fallback", selected, err)
+	}
+	selection := selected.deliverySelection
+	if selection.Selected != "veth" || len(selection.FallbackAttempts) != 1 ||
+		selection.FallbackAttempts[0].Reason != "netkit_unavailable" {
+		t.Fatalf("unexpected netkit fallback selection: %+v", selection)
+	}
+}
+
+func TestTCDeliverySelectionRetainsFailedCleanupOwner(t *testing.T) {
+	// A closed namespace makes filter removal fail without a privileged syscall.
+	owner := &tcDeliveryLink{namespace: &TCNamespace{}, filter: &netlink.BpfFilter{}}
+	wantErr := errors.New("netkit attach failed")
+	attempts := 0
+	selected, err := selectTCDeliveryLink(func(kind string) (*tcDeliveryLink, error) {
+		attempts++
+		if kind != "netkit" {
+			t.Fatal("fallback attempted before candidate cleanup succeeded")
+		}
+		return owner, wantErr
+	})
+	if selected != owner || !errors.Is(err, wantErr) || !errors.Is(err, os.ErrClosed) || attempts != 1 {
+		t.Fatalf("owner=%p err=%v attempts=%d", selected, err, attempts)
+	}
+}
+
+func TestTCDeliverySelectionRetainsFailedFallbackOwner(t *testing.T) {
+	owner := &tcDeliveryLink{namespace: &TCNamespace{}, filter: &netlink.BpfFilter{}}
+	selected, err := selectTCDeliveryLink(func(kind string) (*tcDeliveryLink, error) {
+		if kind == "netkit" {
+			return nil, unix.EOPNOTSUPP
+		}
+		return owner, unix.EINVAL
+	})
+	if selected != owner || !errors.Is(err, unix.EINVAL) || !errors.Is(err, unix.EOPNOTSUPP) || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("lost fallback resource owner: owner=%p err=%v", selected, err)
+	}
+}
+
+func TestTCDeliverySelectionPrefersNetkit(t *testing.T) {
+	owner := &tcDeliveryLink{}
+	selected, err := selectTCDeliveryLink(func(kind string) (*tcDeliveryLink, error) {
+		if kind != "netkit" {
+			t.Fatal("veth attempted after successful netkit setup")
+		}
+		return owner, nil
+	})
+	if err != nil || selected != owner || !owner.deliverySelection.Verified ||
+		owner.deliverySelection.Selected != "netkit" || len(owner.deliverySelection.FallbackAttempts) != 0 {
+		t.Fatalf("selection=%+v err=%v", owner.deliverySelection, err)
 	}
 }
 

@@ -153,7 +153,7 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 	if d.delivery != nil {
 		udpListenerLookupMode = d.delivery.udpLookupMode
 		udpListenerLookupFallback = d.delivery.udpLookupFallback
-		selections["delivery_link"] = core.BackendSelection{Requested: "veth", Probed: "unknown", Verified: !d.delivery.IsClosed(), Selected: "veth", Stage: "network_setup"}
+		selections["delivery_link"] = d.delivery.deliverySelection.Snapshot()
 		if udpListenerLookupMode != "" {
 			selection := selections["udp_sk_lookup"]
 			selection.Verify(udpListenerLookupMode, "attach")
