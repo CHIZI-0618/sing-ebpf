@@ -1,0 +1,104 @@
+//go:build with_ebpf && (linux || android)
+
+package singebpf
+
+import (
+	"net"
+	"sync"
+	"syscall"
+	"testing"
+
+	N "github.com/sagernet/sing/common/network"
+)
+
+type lifecycleTestRegistry struct {
+	cleanup    bool
+	closed     int
+	registered bool
+}
+
+func (r *lifecycleTestRegistry) NeedsUserspaceRegistration() bool { return r.cleanup }
+func (r *lifecycleTestRegistry) NeedsUserspaceUnregister() bool   { return r.cleanup }
+func (r *lifecycleTestRegistry) RegisterSocket(syscall.RawConn) (SocketRegistration, error) {
+	r.registered = true
+	return SocketRegistration{Cookie: 7}, nil
+}
+func (r *lifecycleTestRegistry) SocketCookie(syscall.RawConn) (uint64, error) { return 7, nil }
+func (r *lifecycleTestRegistry) UnregisterCookie(cookie uint64) error {
+	if cookie != 7 {
+		panic("wrong cookie")
+	}
+	r.closed++
+	return nil
+}
+
+type lifecycleTestConn struct {
+	net.Conn
+	closes                  int
+	readClosed, writeClosed bool
+	registry                *lifecycleTestRegistry
+}
+
+func (c *lifecycleTestConn) SyscallConn() (syscall.RawConn, error) { return nil, nil }
+func (c *lifecycleTestConn) CloseRead() error                      { c.readClosed = true; return nil }
+func (c *lifecycleTestConn) CloseWrite() error                     { c.writeClosed = true; return nil }
+func (c *lifecycleTestConn) Close() error {
+	if c.registry.closed != 1 {
+		panic("closed before unregister")
+	}
+	c.closes++
+	return nil
+}
+
+func TestSocketLifecyclePreservesOwnershipAndHalfClose(t *testing.T) {
+	r := &lifecycleTestRegistry{cleanup: true}
+	socket := &lifecycleTestConn{registry: r}
+	conn := BindSocketConn(r, socket)
+	if err := N.CloseRead(conn); err != nil {
+		t.Fatal(err)
+	}
+	if err := N.CloseWrite(conn); err != nil {
+		t.Fatal(err)
+	}
+	if !socket.readClosed || !socket.writeClosed || r.closed != 0 {
+		t.Fatal("half-close released registration")
+	}
+	if N.UnwrapReader(conn) != socket || N.UnwrapWriter(conn) != socket {
+		t.Fatal("lost underlying I/O capabilities")
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { _ = conn.Close() })
+	}
+	wg.Wait()
+	if r.closed != 1 || socket.closes != 1 {
+		t.Fatal("full close is not idempotent")
+	}
+}
+
+func TestKernelOwnedSocketLifecycleIsInert(t *testing.T) {
+	r := new(lifecycleTestRegistry)
+	socket := &lifecycleTestConn{}
+	if BindSocketConn(r, socket) != socket || SocketCleanup(r, nil) != nil {
+		t.Fatal("kernel-owned socket received userspace wrapper")
+	}
+}
+
+func TestRegisterPacketConnAfterSuccessfulBind(t *testing.T) {
+	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	r := &lifecycleTestRegistry{cleanup: true}
+	registration, err := RegisterPacketConn(r, socket)
+	if err != nil || !registration.Active() || !r.registered {
+		t.Fatalf("registration failed: %+v %v", registration, err)
+	}
+	conn := BindSocketPacketConn(r, socket)
+	_ = conn.Close()
+	_ = conn.Close()
+	if r.closed != 1 {
+		t.Fatal("packet socket unregister is not idempotent")
+	}
+}
