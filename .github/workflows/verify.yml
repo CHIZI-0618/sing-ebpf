@@ -37,9 +37,9 @@ jobs:
           git diff --exit-code -- internal/bpfgen
           go clean -cache
 
-      - name: Verify Go ABI contracts
+      - name: Verify ABI, map metadata and selection contracts
         run: |
-          go test -tags with_ebpf ./internal/core -run 'TestTCABI|TestSweepAssignments|Test.*Layout'
+          go test -tags with_ebpf ./internal/core -run 'TestTCABI|TestSweepAssignments|Test.*Layout|Test.*Selection|TestDirectTGIDRequiresRepresentativeLoad|TestPreflightDoesNotAddFallbackHistory|Test.*Map.*(Metadata|Semantics)'
 
       - name: Test and vet
         run: |

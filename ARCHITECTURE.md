@@ -128,6 +128,22 @@ runtime state from capacity derived from compiled policy; `occupancy_mode`,
 `eviction_mode`, and `admission_critical` describe how a consumer should read
 the result. Consumers must not recreate this metadata from kernel map names.
 
+`MapOccupancy.Metadata` describes purpose, lifecycle, observation method and
+pressure thresholds. `non_observable` means occupancy cannot be safely
+enumerated for that map type; it is not a health failure. Thresholds apply only
+to observable admission-critical state, not fixed configuration, kernel-owned
+socket storage or managed eviction caches. Kernel map names are labels and
+must fit the 15-byte kernel limit; they are not diagnostic classification keys.
+
+`SocketRegistry` and the helpers in `socket_lifecycle.go` provide the generic
+socket lifecycle boundary. Register a bound packet socket or listener after
+successful creation; use the dialer's control callback for outbound sockets
+that must be visible before connect. The consumer retains failed-dial rollback,
+lazy/TFO and parallel-dial semantics. `BindSocketConn` and
+`BindSocketPacketConn` capture cleanup while the FD is live and unregister
+before close. They preserve sing's I/O unwrapping and half-close support.
+Borrowed wrappers never close the shared registry.
+
 `runtime.TCRuntime.TCDiagnostics` is the boundary for effective TC runtime
 state: attachment mechanism, listener lookup mode, delivery/routing values,
 resource counts, priority, and rebuild status. It is a value-only snapshot
@@ -216,6 +232,35 @@ not call back into the runtime, and transfers a successful backend to it.
   kernel capability from the release string alone.
 - Preserve verifier logs and typed capability results at the public boundary.
 
+## Backend selection
+
+`ProbeKernel` is advisory. A helper probe cannot prove that a representative
+object passes the verifier, an attachment succeeds or a listener accepts
+SOCKMAP registration. Resource owners report `BackendSelections` from the
+operations they actually perform:
+
+| Field | Meaning |
+| --- | --- |
+| `requested` | Preferred mechanism before runtime fallback |
+| `probed` | Preliminary evidence: `pass`, `fail` or `unknown` |
+| `verified` | A real load, attach, registration or operation succeeded |
+| `selected` | Effective mechanism; empty until verified |
+| `stage` | Verification stage, such as `object_load`, `attach`, `registration` or `operation` |
+| `fallback_reason` | Reason for an attempted runtime fallback |
+| `fallback_attempts` | Bounded history of candidates actually attempted |
+
+Preflight exclusions do not add fallback attempts. Batch commands remain
+unverified until an operation observes support; a failed batch command retains
+the per-key compatibility path. Listener registration is verified for every
+enabled address family. An optional SK_LOOKUP program loaded without attachment
+is not an active delivery backend. TCX/clsact and raw-IP/Ethernet evidence is
+reported per installed attachment. Current isolated delivery uses veth; no
+netkit implementation is selected or advertised.
+
+Snapshots copy fallback history before leaving the owner lock. TC listener
+selection and rebuild status share one snapshot. Selection diagnostics never
+reprobe capabilities, enumerate maps or add work to packet processing.
+
 ## Release acceptance gate
 
 Before publishing or updating a consumer, require all of the following:
@@ -245,6 +290,14 @@ event-driven operation checks the loss counter without scanning maps; a failed
 reader selects periodic bounded recovery. `Stop` cancels and joins the worker
 before the backend closes. A stopped scheduler cannot restart.
 
+Both the event channel and pending release-deadline heap are bounded by
+`QueueSize`. A full buffer requests bounded recovery with a follow-up after the
+idle grace; it never grows an unbounded heap. `Diagnostics` separates kernel
+event drops, userspace queue overflows, deadline overflows, reader failures and
+scan outcomes. `KernelEventDropsKnown` is false before a successful watchdog
+sample and after a failed read. A cached count without that flag is not a
+current measurement.
+
 Shared rewrite and TC assignment/return jobs use one bounded scheduling model,
 with independent cursors, deadlines and pressure state. Activity coalesces;
 partial scans continue shortly, failures back off, and a minute watchdog
@@ -252,6 +305,12 @@ observes kernel-only allocations. Complete scans are required to clear pressure.
 Each map receives at most the per-pass budget, including batch lookups.
 Batch fallback resets traversal accounting; purge and orphan scans use separate
 cursors.
+
+Recovery continuation and failure backoff use the same `MaintenanceJob` as
+TC/shared maintenance. Reply socket expiry uses `DeadlinePool`. These share
+scheduling primitives, not a single lock or owner: each job retains its own
+cursor and cancellation. Pressure is entered at the configured high watermark
+and cleared only after complete stable scans below the exit watermark.
 
 Return-map enumeration does not hold the reference mutex. Deletion locks one
 candidate and rechecks references, generation and activity. This is a userspace

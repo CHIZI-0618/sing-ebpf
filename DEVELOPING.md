@@ -444,3 +444,25 @@ On development WSL x86-64, eight-packet loopback receive metadata reuse reduced
 10 allocations/~968 B to 8 allocations/~516–521 B per batch. TC timestamp
 coalescing measured 115–118 kernel ns/packet versus 113–120 before: no clear
 single-core speedup. These are not real-device throughput or latency claims.
+
+### Selection and diagnostic contracts
+
+The ordinary test suite includes injected TC object-load failures, direct-TGID
+verification, per-family listener registration, observed batch-command support,
+selection snapshot isolation, map semantics and recovery scheduling. Keep these
+tests independent of root. Privileged object-selection matrices must additionally
+load the representative objects; a mock loader is not verifier evidence.
+
+For each change, record the preferred and effective mechanisms, attempted
+fallbacks, exact toolchain/kernel and skipped cases. Preserve the restricted
+4.19/5.4 profiles when adding fast-path tests. Do not delete a production
+fallback until the corresponding cross-kernel and Android paths have evidence.
+
+Compare benchmarks sequentially, using the same toolchain and workload with no
+concurrent build. Record allocation and bytes/op as well as timings. UDP
+scratch benchmarks do not measure end-to-end UDP throughput, queue latency or
+physical-interface offloads. For those, use the same device and traffic matrix
+for uplink/downlink, small packets, concurrency and bursts; include P50/P95/P99,
+queue bytes, batch sizes, drops, CPU and memory high-water marks. Distinguish
+SOCKMAP registration from actual SK_LOOKUP attachment, retain batch/per-key
+comparisons, and report unavailable modes rather than treating them as zero.
