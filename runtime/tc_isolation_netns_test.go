@@ -341,7 +341,8 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		stats, _ := backend.Stats()
 		t.Fatalf("large UDP reply: bytes=%d err=%v stats=%+v", count, err, stats)
 	}
-	// TCP's assignment is consumed on accept; its return record must survive.
+	// TCP's setup metadata is consumed on accept when the map supports it;
+	// otherwise bounded maintenance owns it. Its return record must survive.
 	var tcpClient net.Conn
 	err = clientDo(func() error {
 		var err error
@@ -362,7 +363,8 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if accepted.LocalAddr().String() != endpoint || accepted.RemoteAddr().String() != tcpClient.LocalAddr().String() {
 		t.Fatalf("TCP tuple changed: %v -> %v", accepted.RemoteAddr(), accepted.LocalAddr())
 	}
-	if _, err = backend.LookupAssignment(commonEBPF.ProtocolTCP, netip.MustParseAddrPort(accepted.RemoteAddr().String()), netip.MustParseAddrPort(endpoint), 0, true); err != nil {
+	tcpAssignment, err := backend.LookupAssignment(commonEBPF.ProtocolTCP, netip.MustParseAddrPort(accepted.RemoteAddr().String()), netip.MustParseAddrPort(endpoint), 0, true)
+	if err != nil {
 		t.Fatal(err)
 	}
 	accepted.SetDeadline(time.Now().Add(3 * time.Second))
@@ -381,8 +383,18 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if _, err = io.ReadFull(accepted, buffer[:11]); err != nil || string(buffer[:11]) != "tcp request" {
 		t.Fatalf("TCP request %q: %v", buffer[:11], err)
 	}
-	if assignment, err := backend.LookupAssignment(commonEBPF.ProtocolTCP, netip.MustParseAddrPort(accepted.RemoteAddr().String()), netip.MustParseAddrPort(endpoint), 0, false); !errors.Is(err, unix.ENOENT) {
-		t.Fatalf("established TCP segments recreated the consumed assignment: %+v err=%v", assignment, err)
+	assignment, err = backend.LookupAssignment(commonEBPF.ProtocolTCP, netip.MustParseAddrPort(accepted.RemoteAddr().String()), netip.MustParseAddrPort(endpoint), 0, false)
+	switch selection := backend.Selections()["tcp_assignment_consume"]; selection.Selected {
+	case "lookup_and_delete":
+		if !errors.Is(err, unix.ENOENT) {
+			t.Fatalf("established TCP segments recreated the consumed assignment: %+v err=%v", assignment, err)
+		}
+	case "lookup_only":
+		if err != nil || assignment != tcpAssignment {
+			t.Fatalf("established TCP segments changed retained metadata: before=%+v after=%+v err=%v", tcpAssignment, assignment, err)
+		}
+	default:
+		t.Fatalf("TCP consume command was not verified: %+v", selection)
 	}
 	// The listener side closing first must not leave a TIME_WAIT socket for
 	// the tuple. A client reusing it would send a SYN that the delivery lookup
