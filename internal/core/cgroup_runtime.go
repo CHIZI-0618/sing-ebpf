@@ -122,6 +122,8 @@ func (b *CgroupBackend) Diagnostics() CgroupDiagnostics {
 		}
 	}
 	if result.Selections != nil {
+		appendPolicySelections(result.Selections)
+		result.Selections["recovery_batch"] = b.recovery.scratch.lookupSupport.selection()
 		attachment := result.Selections["cgroup_attachment"]
 		attachment.Requested = "bpf_link"
 		if result.AttachMode != "disabled" {

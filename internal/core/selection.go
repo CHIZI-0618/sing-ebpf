@@ -120,6 +120,28 @@ func (b *TCBackend) selectionsLocked() BackendSelections {
 		states["self_visibility"] = s
 	}
 	states["assignment_batch"] = b.flowStore.assignment.sweepScratch.lookupSupport.selection()
+	appendPolicySelections(states)
+	return states
+}
+
+func appendPolicySelections(states BackendSelections) {
+	states["policy_uid_update_batch"] = uidPolicyUpdateBatchSupport.selection()
+	states["policy_cidr_update_batch"] = bypassCIDRUpdateBatchSupport.selection()
+	states["policy_cidr_delete_batch"] = bypassCIDRDeleteBatchSupport.selection()
+	states["policy_mac_update_batch"] = sourceMACUpdateBatchSupport.selection()
+}
+
+func (b *SharedPacketRewriteBackend) Selections() BackendSelections {
+	if b == nil {
+		return nil
+	}
+	b.access.RLock()
+	defer b.access.RUnlock()
+	if b.runtime == nil {
+		return nil
+	}
+	states := make(BackendSelections)
+	appendPolicySelections(states)
 	return states
 }
 

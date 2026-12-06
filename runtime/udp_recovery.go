@@ -58,6 +58,7 @@ type UDPRecoveryScheduler struct {
 	pendingExpiry     bool
 	stopped           bool
 	kernelDrops       atomic.Uint64
+	kernelDropsKnown  atomic.Bool
 	queueOverflows    atomic.Uint64
 	deadlineOverflows atomic.Uint64
 	readerFailures    atomic.Uint64
@@ -69,6 +70,7 @@ type UDPRecoveryScheduler struct {
 // UDPRecoveryDiagnostics separates kernel notification loss from bounded
 // userspace buffers. Reading it performs no map access or recovery work.
 type UDPRecoveryDiagnostics struct {
+	KernelEventDropsKnown   bool   `json:"kernel_event_drops_known"`
 	KernelEventDrops        uint64 `json:"kernel_event_drops"`
 	UserspaceQueueOverflows uint64 `json:"userspace_queue_overflows"`
 	DeadlineOverflows       uint64 `json:"deadline_overflows"`
@@ -83,7 +85,8 @@ func (s *UDPRecoveryScheduler) Diagnostics() UDPRecoveryDiagnostics {
 		return UDPRecoveryDiagnostics{}
 	}
 	return UDPRecoveryDiagnostics{
-		KernelEventDrops: s.kernelDrops.Load(), UserspaceQueueOverflows: s.queueOverflows.Load(),
+		KernelEventDropsKnown: s.kernelDropsKnown.Load(),
+		KernelEventDrops:      s.kernelDrops.Load(), UserspaceQueueOverflows: s.queueOverflows.Load(),
 		DeadlineOverflows: s.deadlineOverflows.Load(), ReaderFailures: s.readerFailures.Load(),
 		Sweeps: s.sweeps.Load(), PartialSweeps: s.partialSweeps.Load(), SweepFailures: s.sweepFailures.Load(),
 	}
@@ -483,13 +486,15 @@ func (s *UDPRecoveryScheduler) runEventDriven(ctx context.Context, events <-chan
 		case <-watchdog.C:
 			drops, err := s.backend.UDPReleaseNotificationDrops()
 			if err != nil {
+				s.kernelDropsKnown.Store(false)
 				if !s.backend.IsClosed() {
 					s.debug("read UDP release drop counter", err)
 				}
 				continue
 			}
+			s.kernelDrops.Store(drops)
+			s.kernelDropsKnown.Store(true)
 			if drops != lastKernelDrops {
-				s.kernelDrops.Store(drops)
 				lastKernelDrops = drops
 				scheduleLossFollowup()
 				runSweep("kernel release notification loss")

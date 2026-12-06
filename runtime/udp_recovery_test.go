@@ -15,13 +15,14 @@ import (
 )
 
 type testUDPRecoveryBackend struct {
-	sweeps   chan struct{}
-	deletes  chan core.UDPReleaseEvent
-	drops    atomic.Uint64
-	closed   atomic.Bool
-	access   sync.Mutex
-	results  []core.UDPRecoverySweepResult
-	sweepErr error
+	sweeps    chan struct{}
+	deletes   chan core.UDPReleaseEvent
+	drops     atomic.Uint64
+	closed    atomic.Bool
+	access    sync.Mutex
+	results   []core.UDPRecoverySweepResult
+	sweepErr  error
+	dropError atomic.Bool
 }
 
 func (b *testUDPRecoveryBackend) SweepUDPRecovery(time.Duration, uint32) (core.UDPRecoverySweepResult, error) {
@@ -45,13 +46,43 @@ func (b *testUDPRecoveryBackend) DeleteUDPRecovery(listener netip.AddrPort, cook
 }
 
 func (b *testUDPRecoveryBackend) UDPReleaseNotificationDrops() (uint64, error) {
+	if b.dropError.Load() {
+		return 0, errors.New("drop counter unavailable")
+	}
 	return b.drops.Load(), nil
 }
 
 func (b *testUDPRecoveryBackend) IsClosed() bool { return b.closed.Load() }
 
 func newTestUDPRecoveryBackend() *testUDPRecoveryBackend {
-	return &testUDPRecoveryBackend{make(chan struct{}, 16), make(chan core.UDPReleaseEvent, 16), atomic.Uint64{}, atomic.Bool{}, sync.Mutex{}, nil, nil}
+	return &testUDPRecoveryBackend{sweeps: make(chan struct{}, 16), deletes: make(chan core.UDPReleaseEvent, 16)}
+}
+
+func TestUDPRecoveryDropCounterValidity(t *testing.T) {
+	backend := newTestUDPRecoveryBackend()
+	scheduler := NewUDPRecoveryScheduler(backend, testUDPRecoverySchedule(), UDPRecoveryHooks{})
+	if scheduler.Diagnostics().KernelEventDropsKnown {
+		t.Fatal("unsampled counter reported as a measured zero")
+	}
+	scheduler.Start(context.Background(), true)
+	defer scheduler.Stop()
+	await := func(known bool) {
+		t.Helper()
+		deadline := time.NewTimer(time.Second)
+		defer deadline.Stop()
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for scheduler.Diagnostics().KernelEventDropsKnown != known {
+			select {
+			case <-tick.C:
+			case <-deadline.C:
+				t.Fatalf("kernel drop validity did not become %v", known)
+			}
+		}
+	}
+	await(true)
+	backend.dropError.Store(true)
+	await(false)
 }
 
 func testUDPRecoverySchedule() UDPRecoverySchedule {

@@ -493,6 +493,10 @@ type SharedPacketRewriteBackend struct {
 	core.SharedPacketRewriteBackendHandle
 }
 
+func (b *SharedPacketRewriteBackend) Selections() BackendSelections {
+	return core.UnwrapSharedPacketRewriteBackend(b).Selections()
+}
+
 func PrepareSharedPacketRewrite(config SharedPacketRewriteConfig) (*SharedPacketRewriteBackend, error) {
 	backend, err := core.PrepareSharedPacketRewrite(config)
 	if err != nil {

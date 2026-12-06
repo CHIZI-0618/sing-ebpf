@@ -51,6 +51,31 @@ func TestBackendSelectionTransitions(t *testing.T) {
 	}
 }
 
+func TestTCSelectionExhaustedAndLegacy(t *testing.T) {
+	failure := errors.New("injected verifier rejection")
+	for _, legacy := range []bool{false, true} {
+		states := BackendSelections{"tcp_listener": {Requested: "sockmap"}, "self_visibility": {Requested: "sk_storage"}}
+		calls := 0
+		maps, programs, _, _, err := selectTCResources(legacy, true, states,
+			func(bool, bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+				calls++
+				return nil, nil, failure
+			})
+		want := 4
+		if legacy {
+			want = 2
+		}
+		if !errors.Is(err, failure) || maps != nil || programs != nil || calls != want {
+			t.Fatalf("wrong exhausted load result: legacy=%v calls=%d err=%v", legacy, calls, err)
+		}
+		for _, state := range states {
+			if state.Verified || state.Selected != "" {
+				t.Fatal("failed object load advertised a working backend")
+			}
+		}
+	}
+}
+
 func TestDirectTGIDRequiresRepresentativeLoad(t *testing.T) {
 	b := &SelfBypass{directTGID: 1, requestedDecision: "direct_tgid", decisionProbe: "pass"}
 	b.mode.Store(uint32(SelfBypassDirectTGID))
