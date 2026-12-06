@@ -201,6 +201,14 @@ atomic consume with separate lookup and delete syscalls. It retains the bounded
 entry and lets normal expiry or LRU cleanup reclaim it. Tests for this path must
 prove that a concurrent replacement is not deleted accidentally.
 
+TCP assignment consumption follows the same rule. Test concurrent publication,
+SYN retransmission before and after consumption, network-generation changes,
+and lookup-only reclamation. ACK/data must not recreate setup metadata; neither
+consumption nor retransmission may remove its return route. TCP never deletes
+the UDP listener mirror. The `tcp_assignment_consume` selection remains
+unverified until a real command succeeds, misses, or selects the unsupported
+fallback; ordinary read-only lookups do not verify it.
+
 These fallbacks are kernel-capability compatibility, not transitional API
 compatibility. Keep them while supported Linux and Android kernels may select
 different map, verifier, helper, or attachment paths. Remove compatibility

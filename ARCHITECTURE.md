@@ -78,8 +78,12 @@ interface attachment and outbound dialing remain outside it.
 
 `native/tc_isolation.h` preserves IP/port tuples and records a separate return
 route. `internal/core/tc_return.go` owns opaque generation handles and consumer
-references. TCP accept may consume assignment metadata without removing its
-return route. UDP sessions retain primary and reply-alias handles. The bounded
+references. TCP accept uses atomic `LOOKUP_AND_DELETE` for assignment metadata
+without removing its return route or touching the UDP listener mirror. If the
+map command is unavailable, it reads without deleting and leaves bounded
+maintenance to reclaim the entry. `tcp_assignment_consume` reports the actual
+command selection after the first consume attempt. UDP sessions retain primary
+and reply-alias handles. The bounded
 HASH rejects admission when full, and the shared maintenance entry point skips
 live references while reclaiming idle orphan/closed routes. Releasing the last
 reference does not immediately remove the record: FIN/ACK and in-flight replies

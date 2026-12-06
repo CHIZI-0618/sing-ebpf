@@ -30,6 +30,7 @@ case "$(uname -r)" in
     ;;
   6.12.*|6.18.*|7.*)
     export SING_EBPF_TEST_DELIVERY_LINK=netkit
+    run_required .kernel-tests/core.test '^(TestTCPAssignment.*|TestLookupAssignment.*)$'
     run_required .kernel-tests/runtime.test '^TestTCNetkitSetupFallbackIntegration$'
     run_required .kernel-tests/runtime.test '^TestTCIsolatedRoundTripIntegration$/^raw_ip=/^shared=/^ipv6=/^mptcp=false$'
     result=0
@@ -39,6 +40,7 @@ case "$(uname -r)" in
     ;;
   *)
     export SING_EBPF_TEST_DELIVERY_LINK=veth
+    run_required .kernel-tests/core.test '^(TestTCPAssignment.*|TestLookupAssignment.*)$'
     result=0
     .kernel-tests/core.test -test.v || result=$?
     .kernel-tests/runtime.test -test.v || result=$?
