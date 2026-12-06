@@ -373,6 +373,10 @@ func (b *TCBackend) Selections() BackendSelections {
 	return core.UnwrapTCBackend(b).Selections()
 }
 
+func (b *TCBackend) SelectionSnapshot() (BackendSelections, string, string, bool) {
+	return core.UnwrapTCBackend(b).SelectionSnapshot()
+}
+
 func (b *TCBackend) RegisterUDPListener(ipv6 bool, fd int) error {
 	return core.UnwrapTCBackend(b).RegisterUDPListener(ipv6, fd)
 }

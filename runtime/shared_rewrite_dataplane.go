@@ -181,6 +181,7 @@ func (e sharedRewriteCallbackEvents) dispatch(hooks SharedPacketRewriteHooks) {
 }
 
 type sharedRewriteAttachment struct {
+	selection      commonEBPF.BackendSelection
 	interfaceName  string
 	interfaceIndex int
 	slot           int
@@ -538,6 +539,10 @@ func (d *sharedRewriteDataPlane) attachmentDiagnostics() []commonEBPF.Attachment
 	diagnostics := make([]commonEBPF.AttachmentInfo, 0, len(d.attachments))
 	for _, attachment := range d.attachments {
 		diagnostics = append(diagnostics, commonEBPF.AttachmentInfo{
+			Selections: commonEBPF.BackendSelections{
+				"attachment": attachment.selection.Snapshot(),
+				"framing":    {Requested: "ethernet", Probed: "unknown", Verified: true, Selected: "ethernet", Stage: "interface_classification"},
+			},
 			InterfaceName:  attachment.interfaceName,
 			InterfaceIndex: attachment.interfaceIndex,
 			Role:           "shared",
@@ -625,7 +630,8 @@ func attachSharedRewriteInterfaceWithOptions(
 	options sharedRewriteAttachmentOptions,
 ) (*sharedRewriteAttachment, error) {
 	name := device.Attrs().Name
-	attachment := &sharedRewriteAttachment{interfaceName: name, interfaceIndex: device.Attrs().Index}
+	attachment := &sharedRewriteAttachment{interfaceName: name, interfaceIndex: device.Attrs().Index,
+		selection: commonEBPF.BackendSelection{Requested: "tcx", Probed: "unknown", Stage: "attach"}}
 	var err error
 	cleanup := func(err error) (*sharedRewriteAttachment, error) {
 		return nil, E.Errors(err, attachment.Close())
@@ -679,6 +685,7 @@ func attachSharedRewriteInterfaceWithOptions(
 		if err == nil {
 			tcxSupport.Store(tcxSupportAvailable)
 			attachment.attachmentType = "tcx"
+			attachment.selection.Verify("tcx", "attach")
 			return attachment, nil
 		}
 		_ = attachment.closeLinks()
@@ -686,6 +693,7 @@ func attachSharedRewriteInterfaceWithOptions(
 		if !tcxUnsupportedError(err) && !errors.Is(err, core.ErrTCXOrderUnavailable) {
 			return cleanup(err)
 		}
+		attachment.selection.Reject("tcx", "attach", "tcx_attach_unavailable", err)
 		if tcxUnsupportedError(err) {
 			tcxSupport.CompareAndSwap(tcxSupportUnknown, tcxSupportUnavailable)
 		}
@@ -715,6 +723,7 @@ func attachSharedRewriteInterfaceWithOptions(
 		}
 	}
 	attachment.attachmentType = "clsact"
+	attachment.selection.Verify("clsact", "attach")
 	return attachment, nil
 }
 

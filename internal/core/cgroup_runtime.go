@@ -122,7 +122,14 @@ func (b *CgroupBackend) Diagnostics() CgroupDiagnostics {
 		}
 	}
 	if result.Selections != nil {
-		result.Selections["cgroup_attachment"] = selectedBackend("bpf_link", result.AttachMode, "attach", result.AttachMode != "disabled")
+		attachment := result.Selections["cgroup_attachment"]
+		attachment.Requested = "bpf_link"
+		if result.AttachMode != "disabled" {
+			attachment.activate(result.AttachMode, "attach")
+		} else {
+			attachment.Selected, attachment.Verified = "", false
+		}
+		result.Selections["cgroup_attachment"] = attachment
 		result.Selections["recovery_consume"] = selectedBackend("lookup_and_delete", result.UDP.RecoveryConsumeMode, "operation", result.UDP.RecoveryConsumeMode != "unknown" && b.runtime.enable_udp)
 	}
 	return result

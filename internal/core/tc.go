@@ -189,6 +189,7 @@ type TCBackend struct {
 	health              backendHealth
 	runtime             *tcRuntime
 	tcpListenerMap      bool
+	tcpListenerEnabled  [2]bool
 	udpListenerMap      bool
 	udpListenerEnabled  [2]bool
 	programsExposed     bool
@@ -322,23 +323,10 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	if storageAttempted {
 		selections["self_visibility"] = BackendSelection{Requested: "sk_storage", Probed: "unknown", Stage: "object_load"}
 	}
-	maps, loadedPrograms, err := loadTCResources(config, mapOverrides, legacyTCP, useStorage, selections)
-	if err != nil && useStorage {
-		rejectBackend(selections, "self_visibility", "sk_storage", "object_load", "tc_storage_object_load_failed", err)
-		useStorage = false
-		maps, loadedPrograms, err = loadTCResources(config, mapOverrides, legacyTCP, false, selections)
-	}
-	if err != nil && config.EnableTCP && !forceLegacyTCP {
-		rejectBackend(selections, "tcp_listener", "sockmap", "object_load", "tcp_sockmap_object_load_failed", err)
-		legacyTCP = true
-		useStorage = config.EnableLocal && config.SelfBypassStorage != nil
-		maps, loadedPrograms, err = loadTCResources(config, mapOverrides, true, useStorage, selections)
-		if err != nil && useStorage {
-			rejectBackend(selections, "self_visibility", "sk_storage", "object_load", "tc_storage_object_load_failed", err)
-			useStorage = false
-			maps, loadedPrograms, err = loadTCResources(config, mapOverrides, true, false, selections)
-		}
-	}
+	maps, loadedPrograms, legacyTCP, useStorage, err := selectTCResources(legacyTCP, useStorage, selections,
+		func(legacy, storage bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+			return loadTCResources(config, mapOverrides, legacy, storage, selections)
+		})
 	if err != nil {
 		return nil, explainBPFPermissionError(err, memlockErr)
 	}
@@ -400,6 +388,10 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 			return ""
 		}(),
 		udpListenerMap: config.EnableUDP,
+		tcpListenerEnabled: [2]bool{
+			config.EnableTCP && config.EnableIPv4,
+			config.EnableTCP && (config.EnableLocalIPv6 || config.EnableSharedIPv6),
+		},
 		udpListenerEnabled: [2]bool{
 			config.EnableUDP && config.EnableIPv4,
 			config.EnableUDP && (config.EnableLocalIPv6 || config.EnableSharedIPv6),

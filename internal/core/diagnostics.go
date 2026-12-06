@@ -18,6 +18,14 @@ type AttachmentInfo struct {
 	Slot int `json:"slot"`
 }
 
+// Equal compares the installed attachment identity. Diagnostic selection
+// history can change without a kernel attachment changing.
+func (a AttachmentInfo) Equal(b AttachmentInfo) bool {
+	return a.InterfaceName == b.InterfaceName && a.InterfaceIndex == b.InterfaceIndex &&
+		a.Role == b.Role && a.Framing == b.Framing && a.Mechanism == b.Mechanism &&
+		a.ICMPEchoReply == b.ICMPEchoReply && a.Slot == b.Slot
+}
+
 // TCNetworkInfo is the stable userspace-visible part of a TC runtime's
 // delivery and policy-routing state. It intentionally omits netlink objects,
 // routes, rules, sysctl ownership records, and file descriptors.

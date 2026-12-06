@@ -50,6 +50,7 @@ type SelfBypass struct {
 	sockets           *CiliumEBPF.Map
 	storage           *CiliumEBPF.Map
 	storageRequested  bool
+	storagePreferred  bool
 	storageProducer   bool
 	storageActive     bool
 	closed            bool
@@ -613,6 +614,7 @@ func (b *SelfBypass) AttachCgroup(config SelfBypassCgroupConfig) error {
 		}
 	}
 	b.storageRequested = config.EnableSocketStorage
+	b.storagePreferred = config.EnableSocketStorage
 	storageFD := -1
 	if b.storageRequested {
 		if storage, storageErr := b.prepareStorageLocked(); storageErr == nil {
@@ -888,7 +890,7 @@ func (b *SelfBypass) Diagnostics() SelfBypassDiagnostics {
 	decision.FallbackReason = b.fallbackReason
 	decision.FallbackAttempts = append([]SelfBypassFallbackAttempt(nil), b.fallbackAttempts...)
 	visibilityRequested := "cookie_hash"
-	if b.storageRequested || b.storageActive {
+	if b.storagePreferred || b.storageRequested || b.storageActive {
 		visibilityRequested = "sk_storage"
 	}
 	result.Selections = BackendSelections{
@@ -897,6 +899,13 @@ func (b *SelfBypass) Diagnostics() SelfBypassDiagnostics {
 		"self_cleanup":    selectedBackend(result.CleanupBackend, result.CleanupBackend, stage, verified),
 		"self_attachment": selectedBackend("bpf_link", result.AttachmentBackend, "attach", !b.closed && lenOpenCgroupProgramLinks(b.links) > 0),
 	}
+	attachment := result.Selections["self_attachment"]
+	for _, programLink := range b.links {
+		if legacy, ok := programLink.(*legacyCgroupProgramLink); ok && legacy.fallbackErr != nil {
+			attachment.rejected("bpf_link", "attach", "bpf_link_unavailable", legacy.fallbackErr)
+		}
+	}
+	result.Selections["self_attachment"] = attachment
 	return result
 }
 

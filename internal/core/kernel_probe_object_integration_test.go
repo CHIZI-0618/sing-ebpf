@@ -131,6 +131,13 @@ func TestTCObjectSelectionMatrixIntegration(t *testing.T) {
 			if backend.selfStorageActive != test.storage {
 				t.Fatalf("selected storage path drifted: active=%v want=%v", backend.selfStorageActive, test.storage)
 			}
+			states := backend.Selections()
+			if !test.legacyTCP && states["tcp_listener"].Verified {
+				t.Fatal("object loading alone verified unregistered TCP listeners")
+			}
+			if test.storage && states["self_visibility"].Selected != "sk_storage" {
+				t.Fatalf("actual storage object not reflected in selection: %+v", states)
+			}
 		})
 	}
 }

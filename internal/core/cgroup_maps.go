@@ -115,6 +115,11 @@ func prepareCgroupMaps(runtimeState *cgroupRuntime, capacity CgroupMapCapacity, 
 		setMapMetadata(overrides, mapMetadata{category: MapCategoryRuntime, admissionCritical: true}, "cgroup_socket_bypass")
 	}
 	ringbufSupported := features.HaveMapType(CiliumEBPF.RingBuf) == nil
+	if runtimeState.selections != nil {
+		selection := runtimeState.selections["udp_release"]
+		selection.Probed = probeStatus(runtimeState.socket_release_supported && ringbufSupported)
+		runtimeState.selections["udp_release"] = selection
+	}
 	if runtimeState.socket_release_supported && !ringbufSupported {
 		runtimeState.udp_release_fallback_reason = "ringbuf_unsupported"
 	}

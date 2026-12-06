@@ -4,11 +4,35 @@ package core
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
 	CiliumEBPF "github.com/cilium/ebpf"
 )
+
+func TestTCSelectionLoadFailures(t *testing.T) {
+	for successAt := 0; successAt < 4; successAt++ {
+		states := BackendSelections{"tcp_listener": {Requested: "sockmap"}, "self_visibility": {Requested: "sk_storage"}}
+		var calls [][2]bool
+		_, _, legacy, storage, err := selectTCResources(false, true, states,
+			func(legacy, storage bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+				calls = append(calls, [2]bool{legacy, storage})
+				if len(calls)-1 == successAt {
+					return nil, nil, nil
+				}
+				return nil, nil, errors.New("injected verifier failure")
+			})
+		want := [][2]bool{{false, true}, {false, false}, {true, true}, {true, false}}
+		if err != nil || !reflect.DeepEqual(calls, want[:successAt+1]) || [2]bool{legacy, storage} != want[successAt] {
+			t.Fatalf("unexpected selection: calls=%v legacy=%v storage=%v err=%v", calls, legacy, storage, err)
+		}
+		attempts := len(states["tcp_listener"].FallbackAttempts) + len(states["self_visibility"].FallbackAttempts)
+		if attempts != successAt {
+			t.Fatalf("history includes unattempted candidates: %d, want %d", attempts, successAt)
+		}
+	}
+}
 
 func TestBackendSelectionTransitions(t *testing.T) {
 	s := BackendSelection{Requested: "sk_storage", Probed: "pass", Stage: "probe"}
@@ -56,13 +80,17 @@ func TestPreflightDoesNotAddFallbackHistory(t *testing.T) {
 
 func TestTCSelectionRequiresListenerRegistration(t *testing.T) {
 	b := &TCBackend{runtime: &tcRuntime{programs: make([]*CiliumEBPF.Program, tcProgramCount)}, tcpListenerMap: true, udpListenerMap: true,
-		control: tcControl{Flags: tcFlagTCP | tcFlagUDP}, udpListenerEnabled: [2]bool{true, false}}
+		control: tcControl{Flags: tcFlagTCP | tcFlagUDP}, tcpListenerEnabled: [2]bool{true, true}, udpListenerEnabled: [2]bool{true, false}}
 	for _, name := range []string{"tcp_listener", "udp_listener", "udp_sk_lookup"} {
 		if s := b.Selections()[name]; s.Verified {
 			t.Fatalf("unregistered listener reported as verified: %s", name)
 		}
 	}
 	b.tcpListenerModes[0] = tcListenerInSockmap
+	if b.Selections()["tcp_listener"].Verified {
+		t.Fatal("IPv4 registration hid an unregistered IPv6 listener")
+	}
+	b.tcpListenerModes[1] = tcListenerInSockmap
 	b.udpListenerModes[0] = tcListenerByPort
 	states := b.Selections()
 	if states["tcp_listener"].Selected != "sockmap" || states["udp_listener"].Selected != "direct" {

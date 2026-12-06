@@ -144,11 +144,11 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 	udpListenerLookupFallback := ""
 	requiresRebuild := false
 	selections := make(core.BackendSelections)
-	if d.backend != nil && !d.backend.IsClosed() {
-		selections = d.backend.Selections()
-		listenerLookupMode = d.backend.TCPListenerLookupMode()
-		udpListenerLookupMode = d.backend.UDPListenerLookupMode()
-		requiresRebuild = d.backend.RequiresRebuild()
+	if d.backend != nil {
+		selections, listenerLookupMode, udpListenerLookupMode, requiresRebuild = d.backend.SelectionSnapshot()
+		if selections == nil {
+			selections = make(core.BackendSelections)
+		}
 	}
 	if d.delivery != nil {
 		udpListenerLookupMode = d.delivery.udpLookupMode
@@ -164,6 +164,9 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 			selections["udp_delivery"] = selection
 		}
 	}
+	// The optional object may be loaded but not attached. Only udp_delivery
+	// describes the live dispatch path; keep the object's evidence in that state.
+	delete(selections, "udp_sk_lookup")
 	return core.TCDiagnostics{
 		Selections:                selections,
 		NetworkInfo:               info,

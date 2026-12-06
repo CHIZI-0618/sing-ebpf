@@ -77,6 +77,9 @@ func TestUDPListenerSockmapFallbackIntegration(t *testing.T) {
 	if mode := backend.UDPListenerLookupMode(); mode != "sockmap" && mode != "direct" {
 		t.Fatalf("unexpected UDP listener lookup mode %q", mode)
 	}
+	if state := backend.Selections()["udp_listener"]; !state.Verified || state.Selected != backend.UDPListenerLookupMode() {
+		t.Fatalf("actual listener registration not reflected in selection: %+v", state)
+	}
 }
 
 func TestTCIsolatedVerifierIntegration(t *testing.T) {

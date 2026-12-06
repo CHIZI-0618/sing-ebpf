@@ -118,16 +118,18 @@ func attachCgroupProgramWithPolicy(
 		return nil, E.Errors(linkErr, err)
 	}
 	return &legacyCgroupProgramLink{
-		cgroupFile: cgroupFile,
-		program:    program,
-		attachType: attachType,
+		fallbackErr: linkErr,
+		cgroupFile:  cgroupFile,
+		program:     program,
+		attachType:  attachType,
 	}, nil
 }
 
 type legacyCgroupProgramLink struct {
-	cgroupFile *os.File
-	program    *CiliumEBPF.Program
-	attachType CiliumEBPF.AttachType
+	fallbackErr error
+	cgroupFile  *os.File
+	program     *CiliumEBPF.Program
+	attachType  CiliumEBPF.AttachType
 	// detachProgram is nil in production. Tests inject a transient detach
 	// failure to prove that the target FD remains owned for a cleanup retry.
 	detachProgram func(int, *CiliumEBPF.Program, CiliumEBPF.AttachType) error
@@ -530,6 +532,7 @@ func (b *CgroupBackend) Attach() error {
 			b.runtime.links[slot] = programLink
 			b.runtime.attach_modes[slot] = cgroupAttachModeLinkCreate
 		} else if cgroupLinkUnavailable(err) {
+			b.runtime.rejectSelection("cgroup_attachment", "bpf_link", "attach", "bpf_link_unavailable", err)
 			var attachment legacyCgroupAttachment
 			attachment, err = attachProgramRawWithMode(cgroupFD, program, cgroupProgramDefinitions[slot].attachType, true)
 			if err == nil {

@@ -5,7 +5,32 @@ package core
 import (
 	"strings"
 	"unicode/utf8"
+
+	CiliumEBPF "github.com/cilium/ebpf"
 )
+
+// selectTCResources preserves the production retry order while making actual
+// load failures testable without privileged maps or global test hooks.
+func selectTCResources(legacy, storage bool, states BackendSelections,
+	load func(bool, bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error),
+) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, bool, bool, error) {
+	preferredStorage := storage
+	for {
+		maps, programs, err := load(legacy, storage)
+		if err == nil {
+			return maps, programs, legacy, storage, nil
+		}
+		if storage {
+			rejectBackend(states, "self_visibility", "sk_storage", "object_load", "tc_storage_object_load_failed", err)
+			storage = false
+		} else if !legacy {
+			rejectBackend(states, "tcp_listener", "sockmap", "object_load", "tcp_sockmap_object_load_failed", err)
+			legacy, storage = true, preferredStorage
+		} else {
+			return nil, nil, legacy, storage, err
+		}
+	}
+}
 
 // BackendSelections is keyed by mechanism, never by kernel object names.
 type BackendSelections map[string]BackendSelection
@@ -42,13 +67,22 @@ func (b *TCBackend) Selections() BackendSelections {
 	}
 	b.access.RLock()
 	defer b.access.RUnlock()
+	return b.selectionsLocked()
+}
+
+func (b *TCBackend) selectionsLocked() BackendSelections {
 	states := b.selections.Snapshot()
 	if b.runtime == nil {
 		return states
 	}
 	if b.control.Flags&tcFlagTCP != 0 {
 		s := states["tcp_listener"]
-		ready := !b.tcpListenerMap || b.tcpListenerModes[0] != tcListenerUnregistered || b.tcpListenerModes[1] != tcListenerUnregistered
+		ready := true
+		for family, enabled := range b.tcpListenerEnabled {
+			if enabled && b.tcpListenerMap && b.tcpListenerModes[family] == tcListenerUnregistered {
+				ready = false
+			}
+		}
 		if ready {
 			s.activate(b.tcpListenerLookupModeLocked(), "registration")
 		}
@@ -87,6 +121,20 @@ func (b *TCBackend) Selections() BackendSelections {
 	}
 	states["assignment_batch"] = b.flowStore.assignment.sweepScratch.lookupSupport.selection()
 	return states
+}
+
+// SelectionSnapshot reads listener registration, rebuild state and selections
+// under the same owner lock. It does not probe the kernel or inspect maps.
+func (b *TCBackend) SelectionSnapshot() (BackendSelections, string, string, bool) {
+	if b == nil {
+		return nil, "", "", false
+	}
+	b.access.RLock()
+	defer b.access.RUnlock()
+	if b.runtime == nil {
+		return nil, "", "", false
+	}
+	return b.selectionsLocked(), b.tcpListenerLookupModeLocked(), b.udpListenerLookupModeLocked(), b.health.rebuildRequired != nil
 }
 
 func (s *mapBatchSupport) selection() BackendSelection {
@@ -139,10 +187,10 @@ func (s BackendSelection) Snapshot() BackendSelection {
 // rejected records an attempted runtime transition, never a preliminary
 // feature probe. Error payloads use the same bound as self-bypass diagnostics.
 func (s *BackendSelection) rejected(candidate, stage, reason string, err error) {
+	s.FallbackReason = reason
 	if len(s.FallbackAttempts) >= maxSelfBypassFallbackAttempts {
 		return
 	}
-	s.FallbackReason = reason
 	s.FallbackAttempts = append(s.FallbackAttempts, fallbackAttempt(candidate, stage, reason, err))
 }
 
