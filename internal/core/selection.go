@@ -76,6 +76,7 @@ func (b *TCBackend) selectionsLocked() BackendSelections {
 		return states
 	}
 	if b.control.Flags&tcFlagTCP != 0 {
+		states["tcp_assignment_consume"] = mapConsumeSelection(b.flowStore.assignment.consumeMode.Load())
 		s := states["tcp_listener"]
 		ready := true
 		for family, enabled := range b.tcpListenerEnabled {
@@ -89,6 +90,7 @@ func (b *TCBackend) selectionsLocked() BackendSelections {
 		states["tcp_listener"] = s
 	} else {
 		delete(states, "tcp_listener")
+		delete(states, "tcp_assignment_consume")
 	}
 	if b.control.Flags&tcFlagUDP != 0 {
 		s := states["udp_listener"]
@@ -157,6 +159,18 @@ func (b *TCBackend) SelectionSnapshot() (BackendSelections, string, string, bool
 		return nil, "", "", false
 	}
 	return b.selectionsLocked(), b.tcpListenerLookupModeLocked(), b.udpListenerLookupModeLocked(), b.health.rebuildRequired != nil
+}
+
+func mapConsumeSelection(mode int32) BackendSelection {
+	selection := selectedBackend("lookup_and_delete", "", "operation", false)
+	switch mode {
+	case mapLookupAndDeleteSupported:
+		selection.activate("lookup_and_delete", "operation")
+	case mapLookupAndDeleteUnsupported:
+		selection.activate("lookup_only", "operation")
+		selection.rejected("lookup_and_delete", "operation", "lookup_and_delete_unavailable", nil)
+	}
+	return selection
 }
 
 func (s *mapBatchSupport) selection() BackendSelection {

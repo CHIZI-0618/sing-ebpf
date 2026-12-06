@@ -13,12 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const (
-	mapLookupAndDeleteUnknown int32 = iota
-	mapLookupAndDeleteSupported
-	mapLookupAndDeleteUnsupported
-)
-
 func (b *CgroupBackend) LookupOriginal(protocol uint8, listenerDestination netip.AddrPort) (OriginalDestination, error) {
 	return b.lookupOriginal(protocol, listenerDestination, false)
 }
@@ -165,29 +159,8 @@ func (b *CgroupBackend) takeUDPRecoveryElement(
 	key *listenerLookupKey,
 	original *originalDestinationValue,
 ) (bool, error) {
-	if b.udpRecoveryConsumeMode.Load() != mapLookupAndDeleteUnsupported {
-		err := lookupAndDeleteMap(
-			b.udpRecoveryMapFD,
-			unsafe.Pointer(key),
-			unsafe.Pointer(original),
-		)
-		if err == nil || errors.Is(err, unix.ENOENT) {
-			b.udpRecoveryConsumeMode.Store(mapLookupAndDeleteSupported)
-			return err == nil, err
-		}
-		if !mapLookupAndDeleteUnavailable(err) {
-			return false, err
-		}
-		b.udpRecoveryConsumeMode.Store(mapLookupAndDeleteUnsupported)
-	}
-	// A lookup+delete fallback could remove a newer kernel update between the
-	// two syscalls. Preserve the LRU entry on kernels without atomic support.
-	err := lookupMap(
-		b.udpRecoveryMapFD,
-		unsafe.Pointer(key),
-		unsafe.Pointer(original),
-	)
-	return false, err
+	return consumeMapElement(&b.udpRecoveryConsumeMode, b.udpRecoveryMapFD,
+		unsafe.Pointer(key), unsafe.Pointer(original))
 }
 
 func (b *CgroupBackend) rollbackConsumedUDPRecovery(
@@ -370,29 +343,8 @@ func (b *CgroupBackend) ReserveUDPReplyRedirect(
 }
 
 func (b *CgroupBackend) takeMapElement(mapFD int, key unsafe.Pointer, value unsafe.Pointer) error {
-	if b.lookupAndDeleteMode.Load() != mapLookupAndDeleteUnsupported {
-		err := lookupAndDeleteMap(mapFD, key, value)
-		if err == nil || errors.Is(err, unix.ENOENT) {
-			b.lookupAndDeleteMode.Store(mapLookupAndDeleteSupported)
-			return err
-		}
-		if !mapLookupAndDeleteUnavailable(err) {
-			return err
-		}
-		b.lookupAndDeleteMode.Store(mapLookupAndDeleteUnsupported)
-	}
-	// Do not emulate LOOKUP_AND_DELETE with two syscalls. A concurrent BPF
-	// update can replace the value between them, causing userspace to delete a
-	// newer redirect. The maps are bounded/LRU, so retaining the value is safer
-	// than corrupting a live flow; the normal cleanup path will reclaim it.
-	return lookupMap(mapFD, key, value)
-}
-
-func mapLookupAndDeleteUnavailable(err error) bool {
-	return errors.Is(err, unix.ENOSYS) ||
-		errors.Is(err, unix.EINVAL) ||
-		errors.Is(err, unix.EOPNOTSUPP) ||
-		errors.Is(err, linuxErrnoNotSupported)
+	_, err := consumeMapElement(&b.lookupAndDeleteMode, mapFD, key, value)
+	return err
 }
 
 func (b *CgroupBackend) DeleteRedirect(protocol uint8, listenerDestination netip.AddrPort) error {

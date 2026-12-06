@@ -4,7 +4,9 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -15,7 +17,7 @@ import (
 
 // newTestAssignmentBackend builds a backend whose only runtime is a real
 // assignment map, which is what the lookup path reads and writes.
-func newTestAssignmentBackend(t *testing.T) *TCBackend {
+func newTestAssignmentBackend(t testing.TB) *TCBackend {
 	t.Helper()
 	assignmentMap, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{
 		Type:       CiliumEBPF.Hash,
@@ -48,7 +50,17 @@ func newTestAssignmentBackend(t *testing.T) *TCBackend {
 	}
 	t.Cleanup(func() { _ = returnMap.Close() })
 	backend.runtime.maps["tc_return"] = returnMap
+	lookupMap, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{
+		Type: CiliumEBPF.Hash, Flags: bpfFlagNoPrealloc,
+		KeySize: uint32(unsafe.Sizeof(tcAssignKey{})), ValueSize: uint32(unsafe.Sizeof(TCAssignment{})), MaxEntries: 64,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lookupMap.Close() })
+	backend.runtime.maps["tc_udp_lookup"] = lookupMap
 	backend.flowStore.assignment.mapFD = assignmentMap.FD()
+	backend.flowStore.assignment.udpLookupFD = lookupMap.FD()
 	return backend
 }
 
@@ -124,8 +136,8 @@ func TestLookupAssignmentKeyIncludesInterfaceIndex(t *testing.T) {
 }
 
 // TestLookupAssignmentRemovesEntryOnRequest covers the removing form of the
-// lookup, which is the one the TCP path uses: a successful read with remove set
-// takes the entry with it, and a second read of the same key finds nothing.
+// lookup, which is the one the TCP path uses: atomic consumption removes the
+// entry, while the unsupported-command fallback leaves it for maintenance.
 //
 // It covers that one call. It does not say what else may write the same key
 // before or after.
@@ -146,8 +158,178 @@ func TestLookupAssignmentRemovesEntryOnRequest(t *testing.T) {
 	if assignment.SocketCookie != 0x2222 {
 		t.Fatalf("assignment = %+v, want the entry that was written", assignment)
 	}
+	if backend.flowStore.assignment.consumeMode.Load() == mapLookupAndDeleteUnsupported {
+		if _, err = backend.LookupAssignment(ProtocolTCP, source, destination, 0, false); err != nil {
+			t.Fatalf("lookup-only fallback lost the assignment: %v", err)
+		}
+		return
+	}
 	if _, err = backend.LookupAssignment(ProtocolTCP, source, destination, 0, false); err == nil {
 		t.Fatal("the entry survived a lookup that was asked to remove it")
+	}
+}
+
+func TestTCPAssignmentConsumeFallbackAndGeneration(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lookup_only=%v", fallback), func(t *testing.T) {
+			backend := newTestAssignmentBackend(t)
+			backend.control.Flags = tcFlagTCP
+			backend.control.NetworkGeneration = 7
+			if fallback {
+				backend.flowStore.assignment.consumeMode.Store(mapLookupAndDeleteUnsupported)
+			}
+			source := netip.MustParseAddrPort("192.0.2.20:41011")
+			destination := netip.MustParseAddrPort("198.51.100.20:443")
+			key, err := makeTCAssignKey(ProtocolTCP, source, destination, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// TCP never owns a UDP listener mirror. A sentinel at the same
+			// key catches accidental mirror deletion even when errors are ignored.
+			sentinel := TCAssignment{Generation: 99}
+			if err = backend.runtime.maps["tc_udp_lookup"].Put(key, sentinel); err != nil {
+				t.Fatal(err)
+			}
+			for _, generation := range []uint32{6, 7, 8} {
+				expected := TCAssignment{Generation: uint64(generation), NetworkGeneration: generation}
+				writeTestAssignment(t, backend, ProtocolTCP, source, destination, 0, expected)
+				value, err := backend.LookupAssignment(ProtocolTCP, source, destination, 0, true)
+				if generation == 7 {
+					if err != nil || value != expected {
+						t.Fatalf("current generation: value=%+v err=%v", value, err)
+					}
+				} else if !errors.Is(err, ErrTCAssignmentStale) || !errors.Is(err, unix.ENOENT) || value != (TCAssignment{}) {
+					t.Fatalf("stale generation %d accepted: value=%+v err=%v", generation, value, err)
+				}
+				var retained TCAssignment
+				lookupErr := backend.runtime.maps["tc_assignment"].Lookup(key, &retained)
+				if backend.flowStore.assignment.consumeMode.Load() == mapLookupAndDeleteUnsupported {
+					if lookupErr != nil || retained != expected {
+						t.Fatalf("fallback must retain for maintenance: value=%+v err=%v", retained, lookupErr)
+					}
+				} else if !errors.Is(lookupErr, CiliumEBPF.ErrKeyNotExist) {
+					t.Fatalf("atomic consume retained a record: %v", lookupErr)
+				}
+			}
+			var mirror TCAssignment
+			if err = backend.runtime.maps["tc_udp_lookup"].Lookup(key, &mirror); err != nil || mirror != sentinel {
+				t.Fatalf("TCP touched UDP mirror: value=%+v err=%v", mirror, err)
+			}
+			selection := backend.Selections()["tcp_assignment_consume"]
+			if !selection.Verified || (selection.Selected == "lookup_only") !=
+				(backend.flowStore.assignment.consumeMode.Load() == mapLookupAndDeleteUnsupported) {
+				t.Fatalf("wrong actual consume selection: %+v", selection)
+			}
+			// A network transition under the backend lock accepts only its
+			// new incarnation, including on the lookup-only fallback.
+			backend.control.NetworkGeneration = 8
+			expected := TCAssignment{Generation: 10, NetworkGeneration: 8}
+			writeTestAssignment(t, backend, ProtocolTCP, source, destination, 0, expected)
+			if value, err := backend.LookupAssignment(ProtocolTCP, source, destination, 0, true); err != nil || value != expected {
+				t.Fatalf("new network generation: value=%+v err=%v", value, err)
+			}
+		})
+	}
+}
+
+func TestTCPAssignmentConcurrentPublicationAndConsumption(t *testing.T) {
+	backend := newTestAssignmentBackend(t)
+	source := netip.MustParseAddrPort("192.0.2.20:41012")
+	destination := netip.MustParseAddrPort("198.51.100.20:443")
+	_, _ = backend.LookupAssignment(ProtocolTCP, source, destination, 0, true)
+	if backend.flowStore.assignment.consumeMode.Load() != mapLookupAndDeleteSupported {
+		t.Skip("atomic lookup-and-delete is unavailable")
+	}
+	key, err := makeTCAssignKey(ProtocolTCP, source, destination, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const count = 256
+	// Every published value has a unique identity. Concurrent consumers may
+	// miss replaced entries, but must never observe one publication twice or
+	// read a value pieced together from different updates.
+	start := make(chan struct{})
+	errorsFound := make(chan error, 4)
+	consumed := make(chan uint64, 4*count)
+	var workers sync.WaitGroup
+	for publisher := range 2 {
+		workers.Go(func() {
+			<-start
+			for index := range count {
+				generation := uint64(1 + publisher*count + index)
+				value := TCAssignment{Generation: generation, SocketCookie: generation, InterfaceIndex: uint32(generation)}
+				if err := updateMap(backend.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&value)); err != nil {
+					errorsFound <- err
+					return
+				}
+			}
+		})
+	}
+	for range 2 {
+		workers.Go(func() {
+			<-start
+			for range 2 * count {
+				value, err := backend.LookupAssignment(ProtocolTCP, source, destination, 0, true)
+				if errors.Is(err, ErrTCAssignmentNotFound) {
+					continue
+				}
+				if err != nil || value.Generation == 0 || value.Generation != value.SocketCookie || uint64(value.InterfaceIndex) != value.Generation {
+					errorsFound <- fmt.Errorf("torn consumption: %+v err=%v", value, err)
+					return
+				}
+				consumed <- value.Generation
+			}
+		})
+	}
+	close(start)
+	workers.Wait()
+	close(errorsFound)
+	for err := range errorsFound {
+		t.Error(err)
+	}
+	close(consumed)
+	seen := make(map[uint64]bool)
+	for generation := range consumed {
+		if seen[generation] {
+			t.Fatalf("publication %d consumed twice", generation)
+		}
+		seen[generation] = true
+	}
+	// At least the final publication can be consumed even if the scheduler
+	// ran both readers before either writer.
+	if value, err := backend.LookupAssignment(ProtocolTCP, source, destination, 0, true); err == nil {
+		if seen[value.Generation] {
+			t.Fatalf("final publication %d consumed twice", value.Generation)
+		}
+		seen[value.Generation] = true
+	} else if !errors.Is(err, ErrTCAssignmentNotFound) {
+		t.Fatal(err)
+	}
+	if len(seen) == 0 {
+		t.Fatal("no publication was consumed")
+	}
+}
+
+func TestTCPAssignmentLookupOnlyFallbackIsReclaimed(t *testing.T) {
+	backend := newTestAssignmentBackend(t)
+	backend.flowStore.assignment.consumeMode.Store(mapLookupAndDeleteUnsupported)
+	backend.flowStore.assignment.capacity = 64
+	source := netip.MustParseAddrPort("192.0.2.20:41013")
+	destination := netip.MustParseAddrPort("198.51.100.20:443")
+	// Use an old nonzero timestamp without unsigned uptime subtraction.
+	if now := monotonicNowNS(); now <= uint64(2*time.Second) {
+		time.Sleep(2*time.Second - time.Duration(now) + time.Millisecond)
+	}
+	writeTestAssignment(t, backend, ProtocolTCP, source, destination, 0, TCAssignment{Generation: 1, LastSeenNS: 1})
+	if _, err := backend.LookupAssignment(ProtocolTCP, source, destination, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	result, err := backend.SweepFlows(time.Second, 64)
+	if err != nil || result.Removed != 1 {
+		t.Fatalf("fallback cleanup: result=%+v err=%v", result, err)
+	}
+	if _, err := backend.LookupAssignment(ProtocolTCP, source, destination, 0, false); !errors.Is(err, ErrTCAssignmentNotFound) {
+		t.Fatalf("fallback record was not reclaimed: %v", err)
 	}
 }
 
@@ -175,6 +357,9 @@ func TestLookupAssignmentKeepsEntryWhenNotAsked(t *testing.T) {
 		if assignment.SocketCookie != 0x3333 {
 			t.Fatalf("assignment = %+v, want the entry that was written", assignment)
 		}
+	}
+	if backend.flowStore.assignment.consumeMode.Load() != mapLookupAndDeleteUnknown {
+		t.Fatal("read-only UDP lookup verified an unattempted consume command")
 	}
 }
 

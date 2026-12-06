@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -100,6 +101,7 @@ type tcAssignmentStore struct {
 	mapFD        int
 	udpLookupFD  int
 	capacity     uint32
+	consumeMode  atomic.Int32
 	sweepAccess  sync.Mutex
 	sweepRemoved uint32
 	sweepScratch mapScanScratch[tcAssignKey, TCAssignment]
@@ -129,6 +131,9 @@ func makeTCAssignKey(protocol uint8, source, destination netip.AddrPort, interfa
 	return key, nil
 }
 
+// LookupAssignment atomically consumes TCP setup metadata when remove is set.
+// Kernels without that command retain the entry for bounded maintenance. UDP
+// lookups and their independently published listener mirror are unchanged.
 func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.AddrPort, interfaceIndex uint32, remove bool) (TCAssignment, error) {
 	key, err := makeTCAssignKey(protocol, source, destination, interfaceIndex)
 	if err != nil {
@@ -140,7 +145,13 @@ func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.A
 		return TCAssignment{}, errBackendClosed
 	}
 	var assignment TCAssignment
-	if err = lookupMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&assignment)); err != nil {
+	if remove && protocol == ProtocolTCP {
+		_, err = consumeMapElement(&b.flowStore.assignment.consumeMode, b.flowStore.assignment.mapFD,
+			unsafe.Pointer(&key), unsafe.Pointer(&assignment))
+	} else {
+		err = lookupMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&assignment))
+	}
+	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return TCAssignment{}, fmt.Errorf("%w: %w", ErrTCAssignmentNotFound, err)
 		}
@@ -149,7 +160,7 @@ func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.A
 	if assignment.NetworkGeneration != b.control.NetworkGeneration {
 		return TCAssignment{}, fmt.Errorf("%w: %w", ErrTCAssignmentStale, unix.ENOENT)
 	}
-	if remove {
+	if remove && protocol != ProtocolTCP {
 		_ = deleteMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key))
 		lookupKey := key
 		lookupKey.InterfaceIndex = 0

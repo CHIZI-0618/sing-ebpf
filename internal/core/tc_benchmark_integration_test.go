@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"testing"
+	"unsafe"
 )
 
 func BenchmarkTCSharedSteadyFlow(b *testing.B) {
@@ -34,4 +35,52 @@ func BenchmarkTCSharedSteadyFlow(b *testing.B) {
 		b.Fatalf("benchmark action=%d err=%v", action, err)
 	}
 	b.ReportMetric(float64(duration.Nanoseconds()), "kernel-ns/op")
+}
+
+// Each iteration includes the same map publication, so the comparison isolates
+// TCP consume syscalls. This is not an end-to-end TCP latency benchmark.
+func BenchmarkTCPAssignmentConsume(b *testing.B) {
+	requireEBPFIntegration(b, "benchmark TCP assignment consumption")
+	for _, legacy := range []bool{true, false} {
+		name := "atomic"
+		if legacy {
+			name = "lookup_delete_mirror"
+		}
+		b.Run(name, func(b *testing.B) {
+			backend := newTestAssignmentBackend(b)
+			source := netip.MustParseAddrPort("192.0.2.20:41014")
+			destination := netip.MustParseAddrPort("198.51.100.20:443")
+			key, err := makeTCAssignKey(ProtocolTCP, source, destination, 0)
+			if err != nil {
+				b.Fatal(err)
+			}
+			value := TCAssignment{Generation: 1}
+			if !legacy {
+				_, _ = backend.LookupAssignment(ProtocolTCP, source, destination, 0, true)
+				if backend.flowStore.assignment.consumeMode.Load() != mapLookupAndDeleteSupported {
+					b.Skip("atomic consume unavailable")
+				}
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if err = updateMap(backend.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&value)); err != nil {
+					b.Fatal(err)
+				}
+				if legacy {
+					backend.access.RLock()
+					var result TCAssignment
+					if err = lookupMap(backend.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&result)); err != nil {
+						backend.access.RUnlock()
+						b.Fatal(err)
+					}
+					_ = deleteMap(backend.flowStore.assignment.mapFD, unsafe.Pointer(&key))
+					_ = deleteMap(backend.flowStore.assignment.udpLookupFD, unsafe.Pointer(&key))
+					backend.access.RUnlock()
+				} else if _, err = backend.LookupAssignment(ProtocolTCP, source, destination, 0, true); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }

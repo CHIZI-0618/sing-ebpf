@@ -16,6 +16,12 @@ import (
 )
 
 const (
+	mapLookupAndDeleteUnknown int32 = iota
+	mapLookupAndDeleteSupported
+	mapLookupAndDeleteUnsupported
+)
+
+const (
 	bpfMapLookupElem          = 1
 	bpfMapUpdateElem          = 2
 	bpfMapDeleteElem          = 3
@@ -54,8 +60,36 @@ func lookupMap(mapFD int, key unsafe.Pointer, value unsafe.Pointer) error {
 	return mapOperation(bpfMapLookupElem, mapFD, key, value, 0)
 }
 
-func lookupAndDeleteMap(mapFD int, key unsafe.Pointer, value unsafe.Pointer) error {
-	return mapOperation(bpfMapLookupAndDeleteElem, mapFD, key, value, 0)
+// consumeMapElement uses the actual command result, not a kernel-version
+// guess. Without atomic support, leave the value for bounded cleanup: a
+// lookup followed by delete could remove a concurrent publisher's newer value.
+func consumeMapElement(mode *atomic.Int32, mapFD int, key, value unsafe.Pointer) (bool, error) {
+	return consumeMapElementWith(mode, func(command uintptr) error {
+		return mapOperation(command, mapFD, key, value, 0)
+	})
+}
+
+func consumeMapElementWith(mode *atomic.Int32, operation func(uintptr) error) (bool, error) {
+	currentMode := mode.Load()
+	if currentMode != mapLookupAndDeleteUnsupported {
+		err := operation(bpfMapLookupAndDeleteElem)
+		if err == nil || errors.Is(err, unix.ENOENT) {
+			if currentMode == mapLookupAndDeleteUnknown {
+				mode.CompareAndSwap(mapLookupAndDeleteUnknown, mapLookupAndDeleteSupported)
+			}
+			return err == nil, err
+		}
+		if !mapLookupAndDeleteUnavailable(err) {
+			return false, err
+		}
+		mode.Store(mapLookupAndDeleteUnsupported)
+	}
+	return false, operation(bpfMapLookupElem)
+}
+
+func mapLookupAndDeleteUnavailable(err error) bool {
+	return errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) ||
+		errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, linuxErrnoNotSupported)
 }
 
 func updateMap(mapFD int, key unsafe.Pointer, value unsafe.Pointer) error {
