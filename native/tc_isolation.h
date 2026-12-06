@@ -157,15 +157,19 @@ NOINLINE int redirect_isolated(struct __sk_buff *skb, const struct sb_tc_control
         .network_generation = control->network_generation,
     };
     __builtin_memcpy(assignment.source_mac, value.destination_mac, 6U);
-    struct sb_tc_assign_value udp_published_value = assignment;
-    bool udp_published_value_valid = false;
-    if (previous != 0 && previous->socket_cookie == cookie && previous->ifindex == value.ifindex &&
+    bool udp_flow = flow->protocol == IPPROTO_UDP_VALUE;
+    bool assignment_same = previous != 0 && previous->socket_cookie == cookie && previous->ifindex == value.ifindex &&
         previous->path == path && previous->source_mac_valid == assignment.source_mac_valid &&
         previous->network_generation == assignment.network_generation &&
-        source_mac_equal(previous->source_mac, assignment.source_mac)) {
+        source_mac_equal(previous->source_mac, assignment.source_mac);
+    struct sb_tc_assign_key lookup_key = *flow;
+    lookup_key.interface_index = 0U;
+    bool udp_lookup = false;
+    if (assignment_same) {
         refresh_tc_activity(&previous->last_seen_ns, now);
-		udp_published_value = *previous;
-		udp_published_value_valid = true;
+        // A UDP assignment is admitted only after its mirror is published;
+        // stable packets can therefore reuse it without another map write.
+        udp_lookup = udp_flow;
 	} else {
         struct sb_tc_assignment_claim claim = {
             .socket_cookie = cookie, .generation = assignment.generation,
@@ -190,25 +194,24 @@ NOINLINE int redirect_isolated(struct __sk_buff *skb, const struct sb_tc_control
 			increment_stat(SB_TC_STAT_ASSIGNMENT_UPDATE_FAILURE);
 			return TC_ACT_SHOT;
 		}
+		// The publication claim fences the tuple before its UDP mirror is
+		// changed. If the mirror cannot be admitted, keep the old assignment
+		// (if any) and use the established TC lookup path for this packet.
+		if (udp_flow && map_update(&tc_udp_lookup, &lookup_key, &assignment, BPF_ANY) != 0) {
+			map_delete(&tc_assignment_claim, flow);
+			return deliver_isolated(skb, control, ethernet, false);
+		}
 		if (map_update(&tc_assignment, flow, &assignment, BPF_ANY) != 0) {
 			map_delete(&tc_assignment_claim, flow);
+			if (udp_flow) {
+				if (previous != 0) map_update(&tc_udp_lookup, &lookup_key, previous, BPF_ANY);
+				else map_delete(&tc_udp_lookup, &lookup_key);
+			}
 			increment_stat(SB_TC_STAT_ASSIGNMENT_UPDATE_FAILURE);
 			return TC_ACT_SHOT;
 		}
-		udp_published_value = assignment;
-		udp_published_value_valid = true;
+		udp_lookup = udp_flow;
 		map_delete(&tc_assignment_claim, flow);
-    }
-    bool udp_lookup = false;
-    if (flow->protocol == IPPROTO_UDP_VALUE) {
-        struct sb_tc_assign_key lookup_key = *flow;
-        lookup_key.interface_index = 0U;
-        // Reuse the assignment value already inspected above instead of
-        // performing a second assignment lookup for every UDP datagram.
-        if (udp_published_value_valid &&
-            map_update(&tc_udp_lookup, &lookup_key, &udp_published_value, BPF_ANY) == 0) {
-            udp_lookup = true;
-        }
     }
     return deliver_isolated(skb, control, ethernet, udp_lookup);
 }
