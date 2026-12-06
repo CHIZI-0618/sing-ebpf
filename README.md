@@ -26,11 +26,13 @@ supported contract is the value-level policy, lifecycle, capability, and
 diagnostic surface documented here; generated objects and their Go/C ABI must
 be released together. `cgroup` and shared `packet_rewrite` are the
 compatibility-oriented paths. `socket_assign` is still experimental and needs
-namespace, veth, TC, and socket-assignment support from the target kernel.
+namespace, a netkit or veth delivery link, TC, and socket-assignment support
+from the target kernel.
 
 The release validation matrix covers a restricted 4.19.325 profile, cgroup
-and packet-rewrite paths on 5.4, and the full namespace/TC paths on 5.10 and
-6.6. These are pinned validation targets, not a promise that every vendor
+and packet-rewrite paths on 5.4, full namespace/TC paths on 5.10 and 6.6,
+and netkit delivery on 6.12, 6.18 and 7.3. These are pinned validation targets,
+not a promise that every vendor
 kernel with the same version works. A deployment is supported only after the
 selected data plane passes the non-attaching probe and a real startup/traffic
 and graceful-shutdown check on that device.
@@ -133,19 +135,26 @@ are identified by their kernel socket cookie. An exclusive process cgroup can
 populate and release the cookie map in kernel hooks. When the cgroup is shared
 or cannot be attached, a consumer can register dialer and transparent-reply
 socket cookies once at creation time.
-For isolated socket assignment, selected packets cross a veth into a private
-network namespace and are assigned at its ingress hook. L3-only links receive
-an Ethernet header before this redirect. TCP and UDP keep their original IP
-addresses and ports; this is not packet/token rewriting.
-Both veth ends get explicit locally administered MAC addresses at creation. The
+For isolated socket assignment, selected packets cross a capability-selected
+netkit (Linux 6.7+, `CONFIG_NETKIT`) or veth pair into a private network
+namespace and are assigned at its ingress hook. The runtime uses netkit's L2
+mode so the existing Ethernet-framed delivery programs and original tuple
+semantics remain unchanged. L3-only links receive an Ethernet header before
+this redirect. TCP and UDP keep their original IP addresses and ports; this is
+not packet/token rewriting. If netkit is unavailable or its setup is rejected,
+the candidate is removed and the same setup is retried with veth. The selected
+link type and fallback reason are exposed in runtime diagnostics.
+
+Veth ends get explicit locally administered MAC addresses at creation. The
 host end is visible to udevd, and systemd's default link policy would otherwise
 replace its kernel-generated address after the private namespace's static
-neighbor entry was set to it. When udevd manages the caller's network namespace,
-the runtime also waits, bounded by 3 s, until udevd has finished processing the
-host end before configuring it, so udev's link policy and sysctls cannot undo
-that configuration moments later. The runtime remembers the private end's address
-programmed as the redirected frames' destination; the health check reports a
-changed address and the repair reprograms the backend in place.
+neighbor entry was set to it. Netkit supplies its own L2 addresses. When udevd
+manages the caller's network namespace, the runtime waits, bounded by 3 s, until
+udevd has finished processing a veth host end before configuring it, so udev's
+link policy and sysctls cannot undo that configuration moments later. The runtime
+remembers the private end's address programmed as the redirected frames'
+destination; the health check reports a changed address and the repair
+reprograms the backend in place.
 
 Shared `socket_assign` traffic is selected at TC ingress on each configured
 downstream interface and uses the same isolated TCP/UDP delivery. Shared `packet_rewrite` traffic is selected
@@ -157,7 +166,7 @@ Local egress and shared `socket_assign` ingress each have Ethernet and raw-IP
 program variants; the selected variant follows the link encapsulation reported
 by netlink. Shared `packet_rewrite` intentionally accepts Ethernet framing
 only because it edits L2 packets in place.
-Delivery always parses Ethernet from the internal veth. Local and shared
+Delivery always parses Ethernet from the internal netkit/veth pair. Local and shared
 selection use their own IPv6 flags; isolated delivery accepts either enabled family.
 Both flags are static for the lifetime of the inbound.
 
@@ -548,7 +557,7 @@ persist, the oldest retained reference is evicted at the bound instead of
 allowing file descriptors and memory to grow without limit.
 
 Runtime shutdown disables interception, detaches filters or BPF links, removes
-policy routing, restores delivery sysctls, removes the veth, and closes programs
+policy routing, restores delivery sysctls, removes the selected netkit/veth pair, and closes programs
 and maps. The consumer must stop callbacks and close its listeners and sessions
 before releasing the runtime. Startup failures use the same reverse-order
 cleanup path.
@@ -557,7 +566,7 @@ For local cgroup mode, the consumer selects redirect prefixes and supplies
 listeners; the backend prepares routes and maps, loads the enabled program set,
 and attaches it last. Shared `packet_rewrite` uses separate listeners and token
 routes. Isolated shared `socket_assign` uses the same namespace listeners,
-bidirectional veth and private policy routing as local socket assignment. Any combination of
+the selected bidirectional netkit/veth pair and private policy routing as local socket assignment. Any combination of
 local and shared choices is valid. Shutdown
 detaches each selected backend and removes only routes owned by that instance. A
 disabled path does not load its object or create network state.
@@ -570,7 +579,10 @@ path pass runtime probes; vendor backports and configuration differences make a
 release number alone insufficient.
 
 The compatibility CI includes a restricted stable 4.19.325 profile (cgroup and
-shared `packet_rewrite` TCP/UDP), 5.4 compatibility paths and 5.10/6.6 full paths.
+shared `packet_rewrite` TCP/UDP), 5.4 compatibility paths, 5.10/6.6 full paths,
+and NETKIT-enabled 6.12.121, 6.18.67 and 7.3.8 paths. The latter require the
+isolated delivery round-trip to select netkit; older profiles exercise the veth
+fallback.
 Cgroup UDP reply rewriting requires recvmsg hooks introduced in mainline 5.2
 and backported to the pinned 4.19.325 stable kernel; older patch levels may lack
 them. Socket assignment requires `bpf_sk_assign` from 5.7. Thus 4.19 is not a
@@ -582,10 +594,15 @@ not a guarantee for every kernel with the same version; see [DEVELOPING.md](DEVE
 Use a Linux kernel with BPF syscall support, cgroup v2 when the local
 `cgroup` path is enabled, and the TC classifier facilities required by the
 selected path. Isolated local socket assignment and shared socket assignment additionally need
-`CONFIG_NET_NS`, `CONFIG_VETH`, `CAP_SYS_ADMIN` for `unshare`/`setns`, and
-`CAP_NET_ADMIN` for private routes, links and transparent sockets. These
-facilities predate `bpf_sk_assign` and do not raise that path's upstream kernel
-feature floor. Netkit, `bpf_redirect_peer`, TCX and a global BTF are not required.
+`CONFIG_NET_NS`, `CAP_SYS_ADMIN` for `unshare`/`setns`, and `CAP_NET_ADMIN`
+for private routes, links and transparent sockets. The runtime prefers an L2
+`CONFIG_NETKIT` pair on Linux 6.7 and newer, and falls back to `CONFIG_VETH`
+when netkit is absent or its setup is rejected. Veth therefore remains the
+compatibility requirement for this path. Netkit, `bpf_redirect_peer`, TCX and a
+global BTF are not required. The netns/veth fallback predates `bpf_sk_assign`
+and does not raise that path's upstream kernel feature floor. Both delivery
+links currently use TC ingress programs; choosing netkit does not imply use
+of native netkit BPF hooks or a measured performance improvement.
 Kernels without namespaces can still use cgroup/packet-rewrite paths.
 `packet_rewrite` needs Ethernet
 framing; `socket_assign` can also use the documented raw-IP and tunnel link
@@ -595,7 +612,8 @@ lists the individual capabilities.
 On OpenWrt, install kernel modules built for the exact target kernel rather than
 host distribution packages. Depending on the target and data plane these are
 commonly named `kmod-bpf`, `kmod-veth`, `kmod-sched-core`, and the BPF/TC
-classifier module; names vary by release. Confirm that cgroup2 and
+classifier module; names vary by release. Netkit is built into kernels with
+`CONFIG_NETKIT=y`. Confirm that cgroup2 and
 the cgroup2 hierarchy is mounted; bpffs is only needed where pinned netd or
 other pin-based integration is used. The sing-ebpf binary does not require `ip`, `tc`,
 `bpftool`, or libbpf executables at runtime.
@@ -610,7 +628,8 @@ selected separately. A denied optional socket-release or process-tracking hook
 does not by itself make the main data plane unsupported.
 
 Isolated local socket assignment and shared socket assignment also need vendor namespace
-creation/reentry permissions (including SELinux), veth, TC, routes and sysctls;
+creation/reentry permissions (including SELinux), a usable netkit or veth device,
+TC, routes and sysctls;
 cgroup-only local interception does not need veth or TC. Shared
 `packet_rewrite` requires an Ethernet-framed downstream interface, while
 `socket_assign` supports the documented L3/raw-IP variants. Validate the exact

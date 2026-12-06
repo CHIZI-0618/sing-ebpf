@@ -13,11 +13,11 @@ concurrency:
 jobs:
   kernel:
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        kernel: [4.19.325, 5.4.290, 5.10.240, 6.6.110]
+        kernel: [4.19.325, 5.4.290, 5.10.240, 6.6.110, 6.12.121, 6.18.67, 7.3.8]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6

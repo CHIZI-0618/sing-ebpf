@@ -25,8 +25,8 @@ interpreting their own configuration and route rules.
 | Path | Root package owns | `runtime` owns | Consumer owns |
 | --- | --- | --- | --- |
 | local cgroup | object selection, token/original maps, redirect routes, cgroup links, release cleanup | UDP recovery deadlines, loss recovery and bounded scan scheduling | listeners, accepted TCP metadata, UDP NAT/session state, release-event reader, UID/package policy |
-| local socket assignment | programs/maps, scoped policy, assignment/return state, cookie self-bypass | default-interface attachment, private-netns delivery veth and routing, reconciliation | namespace lifetime, listeners/sessions, process metadata, interface events, diagnostics |
-| shared socket assignment | programs/maps, assignments, return routes, source policy | downstream attachment, isolated delivery veth, private policy routing, reconciliation | namespace lifetime, listeners, shared-source metadata, TCP/UDP handling |
+| local socket assignment | programs/maps, scoped policy, assignment/return state, cookie self-bypass | default-interface attachment, private-netns netkit/veth delivery and routing, reconciliation | namespace lifetime, listeners/sessions, process metadata, interface events, diagnostics |
+| shared socket assignment | programs/maps, assignments, return routes, source policy | downstream attachment, isolated netkit/veth delivery, private policy routing, reconciliation | namespace lifetime, listeners, shared-source metadata, TCP/UDP handling |
 | shared packet rewrite | rewrite programs/maps, flow lookup/update and counters | downstream attachment, `route_localnet`, health and rollback | token listeners, userspace flow lifecycle, policy translation, warning presentation |
 
 The consumer may combine one local and one shared choice per runtime, and may
@@ -63,7 +63,7 @@ Each directory under `runtime/` remains part of a complete resource owner:
 - their unit and network-namespace tests
 
 This unit owns the TC/TCX links or filters, interface locks, clsact fallback,
-delivery veth, policy rules/routes, modified sysctls, retired resources,
+delivery netkit/veth pair, policy rules/routes, modified sysctls, retired resources,
 rollback, and the `TCBackend`. Raw links, filters, qdiscs, routes, sysctl
 records, BPF maps, programs, and file descriptors remain under
 `internal/core`. The separate `runtime` package can borrow backend handles only
@@ -72,7 +72,7 @@ through the module's internal bridge; consumers cannot access or close them.
 For isolated delivery, `TCNamespace` is a separate caller-owned lifetime:
 create it before TCP/UDP listeners, pass it to the runtime, then close it after
 the runtime and all listener/reply sockets. It owns an anonymous namespace FD,
-not a named mount or holder process. The runtime owns a cross-namespace veth;
+not a named mount or holder process. The runtime owns a cross-namespace netkit/veth pair;
 its routes/rules and delivery sysctls are confined to that namespace. Host
 interface attachment and outbound dialing remain outside it.
 
@@ -254,8 +254,10 @@ unverified until an operation observes support; a failed batch command retains
 the per-key compatibility path. Listener registration is verified for every
 enabled address family. An optional SK_LOOKUP program loaded without attachment
 is not an active delivery backend. TCX/clsact and raw-IP/Ethernet evidence is
-reported per installed attachment. Current isolated delivery uses veth; no
-netkit implementation is selected or advertised.
+reported per installed attachment. Isolated delivery attempts an L2 netkit pair
+on kernels that accept it (Linux 6.7+ with `CONFIG_NETKIT`) and falls back to
+veth after a complete candidate setup failure. The selected link and fallback
+reason are part of the runtime selection snapshot.
 
 Snapshots copy fallback history before leaving the owner lock. TC listener
 selection and rebuild status share one snapshot. Selection diagnostics never

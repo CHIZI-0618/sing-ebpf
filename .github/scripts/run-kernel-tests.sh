@@ -28,7 +28,17 @@ case "$(uname -r)" in
     run_required .kernel-tests/core.test '^(TestCompatibilityObjectsIntegration|TestCgroupProgramMatrixIntegration|TestCgroupUDPFlowCacheDoesNotOverrideUIDBypass|TestCgroupUDPRecoverySweep.*|TestSharedPacketRewrite.*Integration|TestMapScanBudgetIntegration|TestRuntimeInspectionUsesOwnerIDs)$'
     run_required .kernel-tests/runtime.test '^(TestCompatibilityCgroup(TCP|UDP)RoundTrip|TestSharedRewriteRoundTripIntegration|TestSharedRewriteUDPChecksumDeliveryIntegration|TestSharedRewriteClsactReplacementPreservesICMPEchoReplyFilter|TestICMPEchoSharedRewrite.*)$'
     ;;
+  6.12.*|6.18.*|7.*)
+    export SING_EBPF_TEST_DELIVERY_LINK=netkit
+    run_required .kernel-tests/runtime.test '^TestTCNetkitSetupFallbackIntegration$'
+    run_required .kernel-tests/runtime.test '^TestTCIsolatedRoundTripIntegration$/^raw_ip=/^shared=/^ipv6=/^mptcp=false$'
+    result=0
+    .kernel-tests/core.test -test.v | tee .kernel-tests/core.log || result=$?
+    .kernel-tests/runtime.test -test.v | tee .kernel-tests/runtime.log || result=$?
+    exit "$result"
+    ;;
   *)
+    export SING_EBPF_TEST_DELIVERY_LINK=veth
     result=0
     .kernel-tests/core.test -test.v || result=$?
     .kernel-tests/runtime.test -test.v || result=$?

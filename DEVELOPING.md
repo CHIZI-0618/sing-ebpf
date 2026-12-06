@@ -27,7 +27,7 @@ is always consumer → sing-ebpf.
 | `internal/bpfgen/` | Checked-in little-/big-endian objects, generated Go bindings, and source/object manifest |
 | `internal/core/` | Raw maps/programs/FDs, loaders, capability selection, probes, and low-level lifecycle owners |
 | root package | Public value types, policy compilation, backend façades, flow operations, and capability results |
-| `runtime/` | TC/TCX attachment, routes/rules, veth/sysctl ownership, topology reconciliation, recovery scheduling, health, and rollback |
+| `runtime/` | TC/TCX attachment, netkit/veth and sysctl ownership, topology reconciliation, recovery scheduling, health, and rollback |
 | `testing/checksumoffload/` | Real-NIC checksum and segmentation-offload verification tool |
 
 Raw kernel handles must stay below `internal/core`. Adding a public accessor to
@@ -84,8 +84,8 @@ Keep platform claims capability-based and test them separately:
 
 | Environment | Required evidence | Common compatibility risks |
 | --- | --- | --- |
-| Standard Linux | cgroup2 when selected, optional bpffs pins, BPF syscall, TC classifier and selected helper/program loads; privileged namespace tests | distro kernel config, LSM, missing veth/TC modules, route or sysctl policy |
-| OpenWrt | exact target-kernel modules, writable cgroup2 when selected, optional bpffs pins, TC/veth checks where selected, and a real router/interface test | module names/configs vary by target; low RAM and concurrent-flow map pressure |
+| Standard Linux | cgroup2 when selected, optional bpffs pins, BPF syscall, TC classifier and selected helper/program loads; privileged namespace tests | distro kernel config, LSM, missing netkit/veth/TC modules, route or sysctl policy |
+| OpenWrt | exact target-kernel modules, writable cgroup2 when selected, optional bpffs pins, TC netkit/veth checks where selected, and a real router/interface test | module names/configs vary by target; low RAM and concurrent-flow map pressure |
 | Root Android | root-service capability probe, vendor BPF/TC objects, netd coexistence, SELinux audit, interface transition and cleanup test | cgroup single-program owners, vendor backports, bpffs namespace, raw-IP/rmnet framing, hotspot/default-interface changes |
 
 Do not publish a minimum kernel version as a substitute for these checks. Record
@@ -417,7 +417,8 @@ commit.
 ## Compatibility CI and performance evidence
 
 `Kernel compatibility` builds checksum-pinned 4.19.325, 5.4.290, 5.10.240 and
-6.6.110 kernels with vmtest 0.18.0:
+6.6.110 kernels with vmtest 0.18.0, plus NETKIT-enabled 6.12.121, 6.18.67
+and 7.3.8 kernels with vmtest 0.18.0:
 
 - 4.19 is a restricted profile: cgroup and shared packet-rewrite TCP/UDP,
   including IPv4/IPv6 object loads, policy fixtures, real bidirectional traffic,
@@ -429,6 +430,9 @@ commit.
   ICMP/clsact replacement. Both legacy
   profiles require packet-rewrite zero-checksum/partial-checksum delivery.
 - 5.10/6.6 run the full namespace suite with optional TCX fallback.
+- 6.12/6.18/7.3 run the full namespace suite and require the isolated delivery
+  transaction to select the L2 netkit pair; the older profiles prove the veth
+  fallback remains operational.
 
 The 4.19/5.4 selections fail on skipped or empty test runs. The IPv4/IPv6 veth
 round-trip fixture uses static neighbors to isolate token rewriting from ARP/NDP
