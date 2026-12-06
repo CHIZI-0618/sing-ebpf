@@ -12,6 +12,7 @@ import (
 
 	CiliumEBPF "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/features"
 	"golang.org/x/sys/unix"
 )
 
@@ -70,7 +71,8 @@ func BenchmarkCgroupConnect4SelfBypass(b *testing.B) {
 // added by the direct-TGID object. CGroupSockAddr programs do not have a
 // BPF_PROG_TEST_RUN runner on many kernels, so the full-object benchmark above
 // skips there; these socket-filter programs keep the same helpers and map type
-// while providing a broadly supported kernel-ns/op comparison.
+// where that program type supports them. A skipped microbenchmark is not
+// evidence against the production cgroup path.
 func BenchmarkSelfBypassDecisionMicro(b *testing.B) {
 	requireEBPFIntegration(b, "benchmark self-bypass decision operations")
 	metadataMap, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{
@@ -128,6 +130,18 @@ func BenchmarkSelfBypassDecisionMicro(b *testing.B) {
 	packet := make([]byte, 64)
 	for _, candidate := range programs {
 		b.Run(candidate.name, func(b *testing.B) {
+			if candidate.name == "direct_tgid" {
+				// Helper availability is specific to the program type. A vendor
+				// kernel can support the production cgroup hook while rejecting
+				// the same helper in this synthetic SocketFilter benchmark.
+				err := features.HaveProgramHelper(CiliumEBPF.SocketFilter, asm.FnGetCurrentPidTgid)
+				if errors.Is(err, CiliumEBPF.ErrNotSupported) {
+					b.Skip("SocketFilter does not provide the TGID helper; this is not a cgroup capability result")
+				}
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
 			program, err := CiliumEBPF.NewProgram(&CiliumEBPF.ProgramSpec{
 				Name:         "sb_bench_self",
 				Type:         CiliumEBPF.SocketFilter,
