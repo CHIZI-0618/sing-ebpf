@@ -98,6 +98,7 @@ type tcAssignmentSweepEntry struct {
 // details as return routes and fragment state are refactored next.
 type tcAssignmentStore struct {
 	mapFD        int
+	udpLookupFD  int
 	capacity     uint32
 	sweepAccess  sync.Mutex
 	sweepRemoved uint32
@@ -150,6 +151,9 @@ func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.A
 	}
 	if remove {
 		_ = deleteMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key))
+		lookupKey := key
+		lookupKey.InterfaceIndex = 0
+		_ = deleteMap(b.flowStore.assignment.udpLookupFD, unsafe.Pointer(&lookupKey))
 	}
 	return assignment, nil
 }
@@ -205,6 +209,9 @@ func (b *TCBackend) RemoveAssignmentIfMatch(protocol uint8, source, destination 
 		}
 		return false, err
 	}
+	lookupKey := key
+	lookupKey.InterfaceIndex = 0
+	_ = deleteMap(b.flowStore.assignment.udpLookupFD, unsafe.Pointer(&lookupKey))
 	return true, nil
 }
 
@@ -296,6 +303,9 @@ func (b *TCBackend) SweepFlows(maxIdle time.Duration, fallbackBudget uint32) (TC
 			result.Failure = TCFlowSweepFailureDelete
 			return result, err
 		}
+		lookupKey := candidate.key
+		lookupKey.InterfaceIndex = 0
+		_ = deleteMap(b.flowStore.assignment.udpLookupFD, unsafe.Pointer(&lookupKey))
 		_ = claimMap.Delete(&candidate.key)
 		result.Removed++
 		b.flowStore.assignment.sweepRemoved++

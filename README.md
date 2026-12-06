@@ -301,12 +301,19 @@ was actually published.
 ## Socket assignment
 
 TCP listeners use a `SOCKMAP` on kernels that support the preferred listener
-fallback. Established TCP lookup uses the original tuple before falling back to the
+fallback. UDP socket-assignment runtimes can additionally attach an optional
+`SK_LOOKUP` program to the private namespace. It indexes only tuples published
+by the TC assignment path, so reply sockets and unrelated UDP ports continue
+through normal lookup; object load, listener registration, and link attachment
+are all capability-selected and the TC lookup is retained as the fallback.
+Established TCP lookup uses the original tuple before falling back to the
 listener. If the SOCKMAP cannot be created or the modern program is rejected by the
 kernel verifier, the backend loads a legacy TCP section that does not reference the map
-and performs direct `bpf_skc_lookup_tcp` lookup. UDP lookup substitutes only the
-internal listener port. `tc_assignment` records the original tuple, ingress
-interface, shared source MAC, packet path, and (for local process matching) the
+and performs direct `bpf_skc_lookup_tcp` lookup. The TC fallback UDP lookup
+substitutes only the internal listener port; the `SK_LOOKUP` path keeps the
+packet tuple and indexes the published tuple. `tc_assignment` records the
+original tuple, ingress interface, shared source MAC, packet path, and (for
+local process matching) the
 socket cookie used to recover the process owner. The separate
 `tc_self_sockets` map (shared as `sb_self_sockets`) contains the cookie fallback
 for consumer self-bypass flags and, when UID policy tracking is enabled,

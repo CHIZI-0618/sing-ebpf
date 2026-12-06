@@ -207,6 +207,19 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if mode := backend.TCPListenerLookupMode(); mode != wantMode {
 		t.Fatalf("listener lookup mode = %q, want %q", mode, wantMode)
 	}
+	udpRaw, err := udp.(*net.UDPConn).SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = udpRaw.Control(func(fd uintptr) {
+		registerErr = backend.RegisterUDPListener(ipv6, int(fd))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if registerErr != nil {
+		t.Fatal(registerErr)
+	}
+	skLookupReady := rawTCBackend(backend).UDPSKLookupReady()
 	localInterface := host.Attrs().Name
 	var sharedInterfaces []string
 	if shared {
@@ -220,6 +233,10 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if err != nil {
 		t.Fatal(err)
 	}
+	if skLookupReady && d.delivery.udpLookupMode != "sk_lookup" {
+		t.Logf("UDP SK_LOOKUP attach fell back to %s (%s)", d.delivery.udpLookupMode, d.delivery.udpLookupFallback)
+	}
+	t.Logf("UDP listener=%s sk_lookup_ready=%v delivery_mode=%s fallback=%s", backend.UDPListenerLookupMode(), skLookupReady, d.delivery.udpLookupMode, d.delivery.udpLookupFallback)
 	if err = backend.Enable(); err != nil {
 		t.Fatal(err)
 	}

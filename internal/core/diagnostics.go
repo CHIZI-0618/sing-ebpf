@@ -37,12 +37,14 @@ type TCNetworkInfo struct {
 // callers can use it to answer which attachment and delivery path is active
 // without taking ownership of the runtime or scanning maps.
 type TCDiagnostics struct {
-	NetworkInfo            TCNetworkInfo
-	ListenerLookupMode     string
-	AttachmentMode         string
-	AttachmentCount        int
-	RetiredAttachmentCount int
-	RetiredDeliveryCount   int
-	Priority               uint16
-	RequiresRebuild        bool
+	NetworkInfo               TCNetworkInfo
+	ListenerLookupMode        string
+	UDPListenerLookupMode     string
+	UDPListenerLookupFallback string
+	AttachmentMode            string
+	AttachmentCount           int
+	RetiredAttachmentCount    int
+	RetiredDeliveryCount      int
+	Priority                  uint16
+	RequiresRebuild           bool
 }

@@ -21,6 +21,8 @@ const (
 	tcProgramSharedIngressEthernet
 	tcProgramSharedIngressRawIP
 	tcProgramDeliveryIngress
+	tcProgramDeliveryIngressSKLookup
+	tcProgramUDPSKLookup
 	tcProgramIsolatedReturn
 	tcProgramCount
 )
@@ -95,8 +97,11 @@ const (
 const (
 	tcListenerTCP4 = iota
 	tcListenerTCP6
-	tcListenerCount
+	tcListenerUDP4
+	tcListenerUDP6
 )
+
+const tcListenerTCPCount = 2
 
 const (
 	TCPathShared   = 1
@@ -183,6 +188,8 @@ type TCBackend struct {
 	health              backendHealth
 	runtime             *tcRuntime
 	tcpListenerMap      bool
+	udpListenerMap      bool
+	udpListenerEnabled  [2]bool
 	programsExposed     bool
 	control             tcControl
 	controlMapFD        int
@@ -204,7 +211,9 @@ type TCBackend struct {
 	icmpEchoReply *ICMPEchoReplyBackend
 	// tcpListenerModes records, per listener family, whether the registered
 	// listener is in the SOCKMAP or is found by port because it is MPTCP.
-	tcpListenerModes [tcListenerCount]uint8
+	tcpListenerModes    [tcListenerTCPCount]uint8
+	udpListenerModes    [2]uint8
+	udpSKLookupFallback string
 }
 
 func PrepareTC(config TCConfig) (*TCBackend, error) {
@@ -246,8 +255,9 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	memlockErr := raiseMemlockLimit()
 	mapOverrides := map[string]mapSpecOverride{
 		"tc_control":             {name: "sb_tc_ctl", mapType: CiliumEBPF.Array, maxEntries: 1},
-		"tc_listener_sockets":    {name: "sb_tc_listen", mapType: CiliumEBPF.SockMap, maxEntries: 2},
+		"tc_listener_sockets":    {name: "sb_tc_listen", mapType: CiliumEBPF.SockMap, maxEntries: 4},
 		"tc_assignment":          {name: "sb_tc_assign", mapType: CiliumEBPF.Hash, maxEntries: config.AssignmentCapacity, flags: bpfFlagNoPrealloc},
+		"tc_udp_lookup":          {name: "sb_tc_udplook", mapType: CiliumEBPF.Hash, maxEntries: config.AssignmentCapacity, flags: bpfFlagNoPrealloc},
 		"tc_assignment_claim":    {name: "sb_tc_claim", mapType: CiliumEBPF.Hash, maxEntries: config.AssignmentCapacity, flags: bpfFlagNoPrealloc},
 		"tc_stats":               {name: "sb_tc_stats", mapType: CiliumEBPF.PerCPUArray, maxEntries: tcStatCount},
 		"tc_uid_policy":          {name: "sb_tc_uid", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(uidEntries)), 1), flags: bpfFlagNoPrealloc},
@@ -275,7 +285,7 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		"tc_include_source_mac", "tc_exclude_source_mac", "tc_host_ipv4", "tc_host_ipv6",
 		"tc_local_bypass_port", "tc_shared_bypass_port")
 	setMapMetadata(mapOverrides, mapMetadata{category: MapCategoryRuntime, admissionCritical: true},
-		"tc_assignment", "tc_assignment_claim")
+		"tc_assignment", "tc_assignment_claim", "tc_udp_lookup")
 	if config.EnableLocal {
 		selfMapCapacity := uint32(selfBypassSocketCapacity)
 		if config.SelfBypassMap != nil {
@@ -362,8 +372,9 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		controlMapFD:   maps["tc_control"].FD(),
 		flowStore: tcFlowStore{
 			assignment: tcAssignmentStore{
-				mapFD:    maps["tc_assignment"].FD(),
-				capacity: config.AssignmentCapacity,
+				mapFD:       maps["tc_assignment"].FD(),
+				udpLookupFD: maps["tc_udp_lookup"].FD(),
+				capacity:    config.AssignmentCapacity,
 			},
 		},
 		selfMapExternal:     config.EnableLocal && config.SelfBypassMap != nil,
@@ -375,6 +386,11 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 			}
 			return ""
 		}(),
+		udpListenerMap: config.EnableUDP,
+		udpListenerEnabled: [2]bool{
+			config.EnableUDP && config.EnableIPv4,
+			config.EnableUDP && (config.EnableLocalIPv6 || config.EnableSharedIPv6),
+		},
 	}
 	// From here, backend owns maps and loadedPrograms: giving up on either of the
 	// steps below has to close it rather than just returning the step's error, or
@@ -421,7 +437,10 @@ func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, 
 	for name, override := range baseOverrides {
 		mapOverrides[name] = override
 	}
-	if legacyTCP {
+	// Keep the shared listener map for UDP even when TCP selected its legacy
+	// direct lookup. UDP registration is independently optional and falls back
+	// to sk_lookup_udp when a vendor kernel rejects the socket.
+	if legacyTCP && !config.EnableUDP {
 		delete(mapOverrides, "tc_listener_sockets")
 	}
 	loadSpec := loadTC
@@ -462,13 +481,21 @@ func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, 
 		programIndexes = append(programIndexes, tcProgramSharedIngressEthernet, tcProgramSharedIngressRawIP)
 	}
 	delivery := "classifier/isolated_delivery"
+	deliverySKLookup := "classifier/isolated_delivery_sk_lookup"
 	if !config.EnableTCP {
 		delivery += "_udp"
+		deliverySKLookup += "_udp"
 	} else if legacyTCP {
 		delivery += "_legacy"
 	}
-	selections = append(selections, programSelection{section: delivery, kernelProgramName: kernelProgramNameTCDelivery}, programSelection{section: "classifier/isolated_return", kernelProgramName: "sb_tc_return"})
-	programIndexes = append(programIndexes, tcProgramDeliveryIngress, tcProgramIsolatedReturn)
+	selections = append(selections, programSelection{section: delivery, kernelProgramName: kernelProgramNameTCDelivery})
+	programIndexes = append(programIndexes, tcProgramDeliveryIngress)
+	if config.EnableUDP {
+		selections = append(selections, programSelection{section: deliverySKLookup, kernelProgramName: kernelProgramNameTCDeliverySKLookup})
+		programIndexes = append(programIndexes, tcProgramDeliveryIngressSKLookup)
+	}
+	selections = append(selections, programSelection{section: "classifier/isolated_return", kernelProgramName: "sb_tc_return"})
+	programIndexes = append(programIndexes, tcProgramIsolatedReturn)
 	loadedPrograms, err := loadObjectPrograms(loadSpec, maps, selections)
 	if err != nil {
 		if externalSelfMap {
@@ -489,6 +516,17 @@ func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, 
 	programs := make([]*CiliumEBPF.Program, tcProgramCount)
 	for index, program := range loadedPrograms {
 		programs[programIndexes[index]] = program
+	}
+	if config.EnableUDP {
+		// SK_LOOKUP is an optional performance path. Loading it separately keeps
+		// the established TC delivery program available on kernels that reject
+		// this program type or its netns attachment.
+		optional, optionalErr := loadObjectPrograms(loadSpec, maps, []programSelection{{
+			section: "sk_lookup", kernelProgramName: kernelProgramNameUDPSKLookup,
+		}})
+		if optionalErr == nil {
+			programs[tcProgramUDPSKLookup] = optional[0]
+		}
 	}
 	return maps, programs, nil
 }
@@ -704,6 +742,112 @@ func (b *TCBackend) RegisterTCPListener(ipv6 bool, fd int) error {
 	}
 	b.tcpListenerModes[key] = tcListenerInSockmap
 	return nil
+}
+
+// RegisterUDPListener places a UDP listener in the optional SOCKMAP fast
+// path. A failed update is deliberately non-fatal: the delivery program keeps
+// its sk_lookup_udp fallback, which is required for vendor kernels that accept
+// TCP listeners in SOCKMAP but reject UDP listeners or sockets from this
+// namespace.
+func (b *TCBackend) RegisterUDPListener(ipv6 bool, fd int) error {
+	b.access.Lock()
+	defer b.access.Unlock()
+	if !b.udpListenerMap {
+		return nil
+	}
+	if fd < 0 {
+		return E.New("invalid TC eBPF UDP listener socket")
+	}
+	key := uint32(tcListenerUDP4)
+	mode := 0
+	if ipv6 {
+		key = tcListenerUDP6
+		mode = 1
+	}
+	if err := b.requireUsableLocked(); err != nil {
+		return err
+	}
+	listenerMap, loaded := b.runtime.maps["tc_listener_sockets"]
+	if !loaded || listenerMap == nil {
+		b.udpListenerMap = false
+		b.udpListenerModes[mode] = tcListenerByPort
+		return nil
+	}
+	listenerMapFD := listenerMap.FD()
+	value := uint32(fd)
+	if err := updateMap(listenerMapFD, unsafe.Pointer(&key), unsafe.Pointer(&value)); err != nil {
+		// This path is an optimization only. Clear the slot if a previous
+		// registration existed, then let the BPF program use sk_lookup_udp.
+		_ = deleteMap(listenerMapFD, unsafe.Pointer(&key))
+		b.udpListenerModes[mode] = tcListenerByPort
+		return nil
+	}
+	b.udpListenerModes[mode] = tcListenerInSockmap
+	return nil
+}
+
+// UDPListenerLookupMode reports the effective UDP listener lookup path. It
+// uses the same sockmap/direct/mixed vocabulary as TCP, but is tracked
+// independently because UDP registration can fail while TCP succeeds.
+func (b *TCBackend) UDPListenerLookupMode() string {
+	b.access.RLock()
+	defer b.access.RUnlock()
+	if !b.udpListenerMap {
+		return "direct"
+	}
+	var inSockmap, byPort, unregistered bool
+	for family, mode := range b.udpListenerModes {
+		if !b.udpListenerEnabled[family] {
+			continue
+		}
+		switch mode {
+		case tcListenerInSockmap:
+			inSockmap = true
+		case tcListenerByPort:
+			byPort = true
+		case tcListenerUnregistered:
+			unregistered = true
+		}
+	}
+	switch {
+	case byPort && inSockmap:
+		return "mixed"
+	case byPort:
+		return "direct"
+	case unregistered:
+		return "direct"
+	default:
+		return "sockmap"
+	}
+}
+
+// UDPSKLookupReady reports whether the optional private-netns SK_LOOKUP path
+// has both a loaded program and every enabled UDP listener in its SOCKMAP.
+// Runtime attachment is still authoritative: a vendor kernel may load the
+// program but reject BPF_LINK_CREATE for the target namespace.
+func (b *TCBackend) UDPSKLookupReady() bool {
+	b.access.RLock()
+	defer b.access.RUnlock()
+	if b.runtime == nil || b.runtime.programs[tcProgramUDPSKLookup] == nil {
+		return false
+	}
+	for family, enabled := range b.udpListenerEnabled {
+		if enabled && b.udpListenerModes[family] != tcListenerInSockmap {
+			return false
+		}
+	}
+	return b.udpListenerEnabled[0] || b.udpListenerEnabled[1]
+}
+
+// UDPEnabled reports whether this backend owns a UDP listener path. It keeps
+// optional SK_LOOKUP diagnostics quiet for TCP-only runtimes.
+func (b *TCBackend) UDPEnabled() bool {
+	if b == nil {
+		return false
+	}
+	b.access.RLock()
+	defer b.access.RUnlock()
+	return b.udpListenerMap
 }
 
 func (b *TCBackend) useDirectTCPListenersLocked() error {
@@ -1062,7 +1206,13 @@ func (b *TCBackend) SharedIngressProgram(framing TCLinkFraming) *CiliumEBPF.Prog
 }
 
 func (b *TCBackend) DeliveryIngressProgramFD() int { return b.programFD(tcProgramDeliveryIngress) }
-func (b *TCBackend) IsolatedReturnProgramFD() int  { return b.programFD(tcProgramIsolatedReturn) }
+func (b *TCBackend) DeliveryIngressSKLookupProgramFD() int {
+	return b.programFD(tcProgramDeliveryIngressSKLookup)
+}
+func (b *TCBackend) UDPSKLookupProgram() *CiliumEBPF.Program {
+	return b.program(tcProgramUDPSKLookup)
+}
+func (b *TCBackend) IsolatedReturnProgramFD() int { return b.programFD(tcProgramIsolatedReturn) }
 
 func (b *TCBackend) programFD(index int) int {
 	if b == nil {

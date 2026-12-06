@@ -190,10 +190,16 @@ NOINLINE int redirect_isolated(struct __sk_buff *skb, const struct sb_tc_control
 		}
 		map_delete(&tc_assignment_claim, flow);
     }
+    if (flow->protocol == IPPROTO_UDP_VALUE) {
+        struct sb_tc_assign_key lookup_key = *flow;
+        lookup_key.interface_index = 0U;
+        struct sb_tc_assign_value *published = map_lookup(&tc_assignment, flow);
+        if (published != 0) map_update(&tc_udp_lookup, &lookup_key, published, BPF_ANY);
+    }
     return deliver_isolated(skb, control, ethernet);
 }
 
-INLINE int isolated_delivery(struct __sk_buff *skb, bool legacy, bool udp_only) {
+INLINE int isolated_delivery(struct __sk_buff *skb, bool legacy, bool udp_only, bool defer_udp_lookup) {
     const struct sb_tc_control *control = load_control();
     if (control == 0 || control->enabled == 0U || skb->cb[0] != SB_TC_DELIVERY_MAGIC) return TC_ACT_SHOT;
     skb->cb[0] = 0U;
@@ -201,6 +207,24 @@ INLINE int isolated_delivery(struct __sk_buff *skb, bool legacy, bool udp_only) 
     __u8 mac[6];
     if (parse_flow(skb, control, SB_TC_FLAG_LOCAL_IPV6 | SB_TC_FLAG_SHARED_IPV6,
             true, false, &flow, mac, 0) != SB_TC_PARSE_FLOW) return TC_ACT_SHOT;
+    if (defer_udp_lookup && flow.protocol == IPPROTO_UDP_VALUE) {
+		struct sb_tc_assign_key lookup_key = flow;
+		lookup_key.interface_index = 0U;
+		struct sb_tc_assign_value *published = map_lookup(&tc_udp_lookup, &lookup_key);
+		if (published == 0 || published->network_generation != control->network_generation) {
+			// The tuple was not published for SK_LOOKUP (for example after a
+			// bounded map admission failure); retain the proven TC lookup.
+			defer_udp_lookup = false;
+		}
+	}
+	if (defer_udp_lookup && flow.protocol == IPPROTO_UDP_VALUE) {
+        // The mark selects the private namespace's local route. Socket
+        // selection then runs at its SK_LOOKUP hook, where the registered UDP
+        // listener is assigned without the TC sk_lookup_udp path.
+        if (skb_change_type(skb, 0U) != 0) return TC_ACT_SHOT; // PACKET_HOST
+        skb->mark = control->routing_mark;
+        return TC_ACT_OK;
+    }
     struct bpf_sock *socket;
     if (!udp_only && flow.protocol == IPPROTO_TCP_VALUE) {
         socket = legacy ? lookup_tcp_socket_legacy(skb, control, &flow) : lookup_tcp_socket(skb, control, &flow);
@@ -234,11 +258,19 @@ INLINE int isolated_delivery(struct __sk_buff *skb, bool legacy, bool udp_only) 
 }
 
 SEC("classifier/isolated_delivery")
-int sing_ebpf_tc_isolated_delivery(struct __sk_buff *skb) { return isolated_delivery(skb, false, false); }
+int sing_ebpf_tc_isolated_delivery(struct __sk_buff *skb) { return isolated_delivery(skb, false, false, false); }
 SEC("classifier/isolated_delivery_legacy")
-int sing_ebpf_tc_isolated_delivery_legacy(struct __sk_buff *skb) { return isolated_delivery(skb, true, false); }
+int sing_ebpf_tc_isolated_delivery_legacy(struct __sk_buff *skb) { return isolated_delivery(skb, true, false, false); }
 SEC("classifier/isolated_delivery_udp")
-int sing_ebpf_tc_isolated_delivery_udp(struct __sk_buff *skb) { return isolated_delivery(skb, true, true); }
+int sing_ebpf_tc_isolated_delivery_udp(struct __sk_buff *skb) { return isolated_delivery(skb, true, true, false); }
+SEC("classifier/isolated_delivery_sk_lookup")
+int sing_ebpf_tc_isolated_delivery_sk_lookup(struct __sk_buff *skb) {
+    return isolated_delivery(skb, false, false, true);
+}
+SEC("classifier/isolated_delivery_sk_lookup_udp")
+int sing_ebpf_tc_isolated_delivery_sk_lookup_udp(struct __sk_buff *skb) {
+    return isolated_delivery(skb, true, true, true);
+}
 
 SEC("classifier/isolated_return")
 int sing_ebpf_tc_isolated_return(struct __sk_buff *skb) {

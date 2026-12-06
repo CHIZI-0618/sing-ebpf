@@ -16,6 +16,8 @@
 #define TC_ACT_OK 0
 #define TC_ACT_SHOT 2
 #define TC_ACT_UNSPEC (-1)
+#define SK_DROP 0
+#define SK_PASS 1
 
 #define ETH_P_IP_VALUE 0x0800U
 #define ETH_P_IPV6_VALUE 0x86ddU
@@ -71,7 +73,9 @@
 
 #define SB_TC_LISTENER_TCP4 0U
 #define SB_TC_LISTENER_TCP6 1U
-#define SB_TC_LISTENER_COUNT 2U
+#define SB_TC_LISTENER_UDP4 2U
+#define SB_TC_LISTENER_UDP6 3U
+#define SB_TC_LISTENER_COUNT 4U
 
 #define SB_TC_PATH_SHARED 1U
 #define SB_TC_PATH_DELIVERY 2U
@@ -262,6 +266,10 @@ MAP(tc_listener_sockets, __u32, __u32, BPF_MAP_TYPE_SOCKMAP, SB_TC_LISTENER_COUN
 /* Assignment ownership is explicit: userspace reclaims entries by generation
  * and activity timestamp. Do not let the kernel silently evict a live flow. */
 MAP_FLAGS(tc_assignment, struct sb_tc_assign_key, struct sb_tc_assign_value, BPF_MAP_TYPE_HASH, 32768U, BPF_F_NO_PREALLOC);
+// UDP SK_LOOKUP indexes the intercepted tuple without the host interface
+// component, which is not available in the netns lookup context. The value
+// mirrors assignment state so userspace cleanup can retire it with the flow.
+MAP_FLAGS(tc_udp_lookup, struct sb_tc_assign_key, struct sb_tc_assign_value, BPF_MAP_TYPE_HASH, 32768U, BPF_F_NO_PREALLOC);
 /* Short-lived publication claims serialize tuple reuse without adding a
  * spin-lock to every active assignment value. Claims are deleted immediately
  * after publication and are never part of the data-plane lookup path. */
@@ -794,6 +802,13 @@ NOINLINE struct bpf_sock *lookup_tcp_socket_legacy(struct __sk_buff *skb,
 
 NOINLINE struct bpf_sock *lookup_udp_socket(struct __sk_buff *skb,
     const struct sb_tc_control *control, const struct sb_tc_assign_key *key) {
+    // A registered UDP listener avoids the per-datagram sk_lookup helper. The
+    // slot is optional: kernels or socket implementations that reject a UDP
+    // listener in SOCKMAP leave it empty and use the compatibility lookup
+    // below.
+    __u32 listener = key->family == AF_INET_VALUE ? SB_TC_LISTENER_UDP4 : SB_TC_LISTENER_UDP6;
+    struct bpf_sock *registered = map_lookup(&tc_listener_sockets, &listener);
+    if (registered != 0) return registered;
     struct bpf_sock_tuple tuple = {};
     __u32 tuple_size;
     if (key->family == AF_INET_VALUE) {
@@ -810,6 +825,57 @@ NOINLINE struct bpf_sock *lookup_udp_socket(struct __sk_buff *skb,
         tuple_size = sizeof(tuple.ipv6);
     }
     return sk_lookup_udp(skb, &tuple, tuple_size, BPF_F_CURRENT_NETNS, 0U);
+}
+
+// The private network namespace is dedicated to the socket-assignment
+// runtime. When this optional program is attached, policy routing has already
+// classified redirected datagrams as local and the transport lookup can pick
+// the registered listener directly. Keeping the selection here avoids the
+// TC-only UDP socket lookup path while preserving the original packet tuple.
+SEC("sk_lookup")
+int sing_ebpf_sk_lookup_udp(struct bpf_sk_lookup *ctx) {
+    if (ctx->protocol != IPPROTO_UDP_VALUE) return SK_PASS;
+    const struct sb_tc_control *control = load_control();
+    if (control == 0 || control->enabled == 0U) return SK_PASS;
+    struct sb_tc_assign_key flow = {.protocol = IPPROTO_UDP_VALUE};
+    if (ctx->family == AF_INET_VALUE) {
+        flow.family = AF_INET_VALUE;
+        __builtin_memcpy(flow.source_addr, &ctx->remote_ip4, 4U);
+        __builtin_memcpy(flow.destination_addr, &ctx->local_ip4, 4U);
+        flow.source_port = network_order16(ctx->remote_port);
+        flow.destination_port = (__u16)ctx->local_port;
+    } else if (ctx->family == AF_INET6_VALUE) {
+        flow.family = AF_INET6_VALUE;
+        copy_address(flow.source_addr, (__u8 *)ctx->remote_ip6);
+        copy_address(flow.destination_addr, (__u8 *)ctx->local_ip6);
+        flow.source_port = network_order16(ctx->remote_port);
+        flow.destination_port = (__u16)ctx->local_port;
+    } else {
+        return SK_PASS;
+    }
+    flow.interface_index = 0U;
+    struct sb_tc_assign_value *published = map_lookup(&tc_udp_lookup, &flow);
+    if (published == 0 || published->network_generation != control->network_generation) return SK_PASS;
+    __u32 listener;
+    if (ctx->family == AF_INET_VALUE) {
+        listener = SB_TC_LISTENER_UDP4;
+    } else if (ctx->family == AF_INET6_VALUE) {
+        listener = SB_TC_LISTENER_UDP6;
+    } else {
+        return SK_PASS;
+    }
+    struct bpf_sock *socket = map_lookup(&tc_listener_sockets, &listener);
+    if (socket == 0) {
+        increment_stat(SB_TC_STAT_SOCKET_LOOKUP_FAILURE);
+        return SK_DROP;
+    }
+    long result = sk_assign(ctx, socket, 0U);
+    sk_release(socket);
+    if (result != 0) {
+        increment_stat(SB_TC_STAT_SK_ASSIGN_FAILURE);
+        return SK_DROP;
+    }
+    return SK_PASS;
 }
 
 INLINE bool source_mac_equal(const __u8 left[6], const __u8 right[6]) {

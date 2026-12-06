@@ -44,7 +44,9 @@ const (
 	// sb_tc_share_l3: shared-network TC ingress interception for raw IP packets.
 	kernelProgramNameTCSharedRawIP = "sb_tc_share_l3"
 	// sb_tc_deliver: TC ingress delivery to the local transparent listener.
-	kernelProgramNameTCDelivery = "sb_tc_deliver"
+	kernelProgramNameTCDelivery         = "sb_tc_deliver"
+	kernelProgramNameTCDeliverySKLookup = "sb_tc_sklup"
+	kernelProgramNameUDPSKLookup        = "sb_udp_lookup"
 
 	// sb_share_in: shared-network packet-rewrite ingress path.
 	kernelProgramNameSharedIngress = "sb_share_in"

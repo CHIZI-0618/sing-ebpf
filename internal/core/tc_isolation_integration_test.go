@@ -44,6 +44,41 @@ func TestTCPListenerDirectFallbackIntegration(t *testing.T) {
 	}
 }
 
+func TestUDPListenerSockmapFallbackIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "register a UDP listener in the optional SOCKMAP")
+	policy, err := CompileActionPolicy(ActionPolicy{Local: ActionScope{Default: DecisionIntercept}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := PrepareTC(TCConfig{ListenerPort: 65530, EnableLocal: true,
+		EnableIPv4: true, EnableTCP: false, EnableUDP: true, Policy: policy, AssignmentCapacity: 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	raw, err := listener.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registerErr error
+	if err = raw.Control(func(fd uintptr) {
+		registerErr = backend.RegisterUDPListener(false, int(fd))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if registerErr != nil {
+		t.Fatal(registerErr)
+	}
+	if mode := backend.UDPListenerLookupMode(); mode != "sockmap" && mode != "direct" {
+		t.Fatalf("unexpected UDP listener lookup mode %q", mode)
+	}
+}
+
 func TestTCIsolatedVerifierIntegration(t *testing.T) {
 	requireEBPFIntegration(t, "load tuple-preserving namespace TC programs")
 	for _, legacy := range []bool{false, true} {

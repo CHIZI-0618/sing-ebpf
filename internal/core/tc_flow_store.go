@@ -17,6 +17,7 @@ func (s *tcFlowStore) reset() {
 
 func (s *tcAssignmentStore) reset() {
 	s.mapFD = 0
+	s.udpLookupFD = 0
 	s.capacity = 0
 	s.sweepRemoved = 0
 	s.sweepScratch = mapScanScratch[tcAssignKey, TCAssignment]{}

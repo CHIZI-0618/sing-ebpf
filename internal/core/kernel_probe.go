@@ -181,6 +181,14 @@ func probeCommonCapabilities(report *KernelProbeReport, memlockErr error, plan k
 		}{asm.FnSkcLookupTcp, "bpf_skc_lookup_tcp", "Finds transparent TCP listeners and established sockets."})
 	}
 	if plan.enableUDP && needSocketAssignment {
+		probeProgramType(report, "common", KernelProbePerformance, CiliumEBPF.SkLookup,
+			"Selects the registered UDP listener during private-namespace socket lookup; TC delivery remains the fallback.")
+		probeProgramHelper(report, "common", KernelProbePerformance, CiliumEBPF.SkLookup,
+			asm.FnMapLookupElem, "bpf_map_lookup_elem", "Reads the UDP listener SOCKMAP.")
+		probeProgramHelper(report, "common", KernelProbePerformance, CiliumEBPF.SkLookup,
+			asm.FnSkAssign, "bpf_sk_assign", "Assigns the redirected datagram to the transparent UDP listener.")
+		probeProgramHelper(report, "common", KernelProbePerformance, CiliumEBPF.SkLookup,
+			asm.FnSkRelease, "bpf_sk_release", "Releases the selected listener reference.")
 		helpers = append(helpers, struct {
 			fn     asm.BuiltinFunc
 			name   string

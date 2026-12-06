@@ -43,9 +43,13 @@ const (
 	TCStorageMapTcSharedForce4                          = "tc_shared_force4"
 	TCStorageMapTcSharedForce6                          = "tc_shared_force6"
 	TCStorageMapTcStats                                 = "tc_stats"
+	TCStorageMapTcUdpLookup                             = "tc_udp_lookup"
 	TCStorageMapTcUidPolicy                             = "tc_uid_policy"
+	TCStorageProgSingEbpfSkLookupUdp                    = "sing_ebpf_sk_lookup_udp"
 	TCStorageProgSingEbpfTcIsolatedDelivery             = "sing_ebpf_tc_isolated_delivery"
 	TCStorageProgSingEbpfTcIsolatedDeliveryLegacy       = "sing_ebpf_tc_isolated_delivery_legacy"
+	TCStorageProgSingEbpfTcIsolatedDeliverySkLookup     = "sing_ebpf_tc_isolated_delivery_sk_lookup"
+	TCStorageProgSingEbpfTcIsolatedDeliverySkLookupUdp  = "sing_ebpf_tc_isolated_delivery_sk_lookup_udp"
 	TCStorageProgSingEbpfTcIsolatedDeliveryUdp          = "sing_ebpf_tc_isolated_delivery_udp"
 	TCStorageProgSingEbpfTcIsolatedReturn               = "sing_ebpf_tc_isolated_return"
 	TCStorageProgSingEbpfTcLocalEthernetIsolated        = "sing_ebpf_tc_local_ethernet_isolated"
@@ -98,8 +102,11 @@ type TCStorageSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type TCStorageProgramSpecs struct {
+	SingEbpfSkLookupUdp                    *ebpf.ProgramSpec `ebpf:"sing_ebpf_sk_lookup_udp"`
 	SingEbpfTcIsolatedDelivery             *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery"`
 	SingEbpfTcIsolatedDeliveryLegacy       *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_legacy"`
+	SingEbpfTcIsolatedDeliverySkLookup     *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_sk_lookup"`
+	SingEbpfTcIsolatedDeliverySkLookupUdp  *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_sk_lookup_udp"`
 	SingEbpfTcIsolatedDeliveryUdp          *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_udp"`
 	SingEbpfTcIsolatedReturn               *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_return"`
 	SingEbpfTcLocalEthernetIsolated        *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_local_ethernet_isolated"`
@@ -141,6 +148,7 @@ type TCStorageMapSpecs struct {
 	TcSharedForce4      *ebpf.MapSpec `ebpf:"tc_shared_force4"`
 	TcSharedForce6      *ebpf.MapSpec `ebpf:"tc_shared_force6"`
 	TcStats             *ebpf.MapSpec `ebpf:"tc_stats"`
+	TcUdpLookup         *ebpf.MapSpec `ebpf:"tc_udp_lookup"`
 	TcUidPolicy         *ebpf.MapSpec `ebpf:"tc_uid_policy"`
 }
 
@@ -197,6 +205,7 @@ type TCStorageMaps struct {
 	TcSharedForce4      *ebpf.Map `ebpf:"tc_shared_force4"`
 	TcSharedForce6      *ebpf.Map `ebpf:"tc_shared_force6"`
 	TcStats             *ebpf.Map `ebpf:"tc_stats"`
+	TcUdpLookup         *ebpf.Map `ebpf:"tc_udp_lookup"`
 	TcUidPolicy         *ebpf.Map `ebpf:"tc_uid_policy"`
 }
 
@@ -229,6 +238,7 @@ func (m *TCStorageMaps) Close() error {
 		m.TcSharedForce4,
 		m.TcSharedForce6,
 		m.TcStats,
+		m.TcUdpLookup,
 		m.TcUidPolicy,
 	)
 }
@@ -243,8 +253,11 @@ type TCStorageVariables struct {
 //
 // It can be passed to LoadTCStorageObjects or ebpf.CollectionSpec.LoadAndAssign.
 type TCStoragePrograms struct {
+	SingEbpfSkLookupUdp                    *ebpf.Program `ebpf:"sing_ebpf_sk_lookup_udp"`
 	SingEbpfTcIsolatedDelivery             *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery"`
 	SingEbpfTcIsolatedDeliveryLegacy       *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_legacy"`
+	SingEbpfTcIsolatedDeliverySkLookup     *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_sk_lookup"`
+	SingEbpfTcIsolatedDeliverySkLookupUdp  *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_sk_lookup_udp"`
 	SingEbpfTcIsolatedDeliveryUdp          *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_udp"`
 	SingEbpfTcIsolatedReturn               *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_return"`
 	SingEbpfTcLocalEthernetIsolated        *ebpf.Program `ebpf:"sing_ebpf_tc_local_ethernet_isolated"`
@@ -257,8 +270,11 @@ type TCStoragePrograms struct {
 
 func (p *TCStoragePrograms) Close() error {
 	return _TCStorageClose(
+		p.SingEbpfSkLookupUdp,
 		p.SingEbpfTcIsolatedDelivery,
 		p.SingEbpfTcIsolatedDeliveryLegacy,
+		p.SingEbpfTcIsolatedDeliverySkLookup,
+		p.SingEbpfTcIsolatedDeliverySkLookupUdp,
 		p.SingEbpfTcIsolatedDeliveryUdp,
 		p.SingEbpfTcIsolatedReturn,
 		p.SingEbpfTcLocalEthernetIsolated,

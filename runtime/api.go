@@ -140,20 +140,29 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 		}
 	}
 	listenerLookupMode := ""
+	udpListenerLookupMode := ""
+	udpListenerLookupFallback := ""
 	requiresRebuild := false
 	if d.backend != nil && !d.backend.IsClosed() {
 		listenerLookupMode = d.backend.TCPListenerLookupMode()
+		udpListenerLookupMode = d.backend.UDPListenerLookupMode()
 		requiresRebuild = d.backend.RequiresRebuild()
 	}
+	if d.delivery != nil {
+		udpListenerLookupMode = d.delivery.udpLookupMode
+		udpListenerLookupFallback = d.delivery.udpLookupFallback
+	}
 	return core.TCDiagnostics{
-		NetworkInfo:            info,
-		ListenerLookupMode:     listenerLookupMode,
-		AttachmentMode:         mode,
-		AttachmentCount:        len(d.attachments),
-		RetiredAttachmentCount: len(d.retiredAttachments),
-		RetiredDeliveryCount:   len(d.retiredDeliveries),
-		Priority:               d.priority,
-		RequiresRebuild:        requiresRebuild,
+		NetworkInfo:               info,
+		ListenerLookupMode:        listenerLookupMode,
+		UDPListenerLookupMode:     udpListenerLookupMode,
+		UDPListenerLookupFallback: udpListenerLookupFallback,
+		AttachmentMode:            mode,
+		AttachmentCount:           len(d.attachments),
+		RetiredAttachmentCount:    len(d.retiredAttachments),
+		RetiredDeliveryCount:      len(d.retiredDeliveries),
+		Priority:                  d.priority,
+		RequiresRebuild:           requiresRebuild,
 	}
 }
 

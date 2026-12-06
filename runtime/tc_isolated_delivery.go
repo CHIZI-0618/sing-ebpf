@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	commonEBPF "github.com/CHIZI-0618/sing-ebpf"
+	"github.com/cilium/ebpf/link"
 	"github.com/sagernet/netlink"
 	E "github.com/sagernet/sing/common/exceptions"
 	"golang.org/x/sys/unix"
@@ -121,8 +122,31 @@ func (d *tcDataPlane) createIsolatedTCDeliveryLink() (*tcDeliveryLink, error) {
 		if err = ensureTCClsact(owner.delivery); err != nil {
 			return err
 		}
+		deliveryProgramFD := rawTCBackend(d.backend).DeliveryIngressProgramFD()
+		lookupProgram := rawTCBackend(d.backend).UDPSKLookupProgram()
+		switch {
+		case !rawTCBackend(d.backend).UDPEnabled():
+			// TCP-only runtimes do not have a UDP listener path to optimize.
+		case lookupProgram == nil:
+			owner.udpLookupFallback = "sk_lookup_program_unavailable"
+		case !rawTCBackend(d.backend).UDPSKLookupReady():
+			owner.udpLookupFallback = "sk_lookup_listener_unavailable"
+		default:
+			owner.udpLookupLink, err = link.AttachNetNs(int(n.handle), lookupProgram)
+			if err != nil {
+				owner.udpLookupFallback = "sk_lookup_attach_failed"
+				owner.udpLookupLink = nil
+				err = nil
+			} else {
+				deliveryProgramFD = rawTCBackend(d.backend).DeliveryIngressSKLookupProgramFD()
+				owner.udpLookupMode = "sk_lookup"
+			}
+		}
+		if owner.udpLookupMode == "" {
+			owner.udpLookupMode = d.backend.UDPListenerLookupMode()
+		}
 		owner.filter, err = attachTCFilter(owner.delivery, netlink.HANDLE_MIN_INGRESS,
-			rawTCBackend(d.backend).DeliveryIngressProgramFD(), "sb_tc_deliver", tcDeliveryFilterHandle, d.priority)
+			deliveryProgramFD, "sb_tc_deliver", tcDeliveryFilterHandle, d.priority)
 		return err
 	})
 	if err != nil {
@@ -160,7 +184,7 @@ func (d *tcDeliveryLink) configureIsolatedPeer(repair bool) (bool, error) {
 	}
 	for _, setting := range []struct {
 		path, value string
-		optional   bool
+		optional    bool
 	}{
 		{path: tcInterfaceSysctlPath("all", "rp_filter"), value: "0"}, {path: tcInterfaceSysctlPath("default", "rp_filter"), value: "0"},
 		{path: tcInterfaceSysctlPath(d.deliveryName, "rp_filter"), value: "0"}, {path: tcInterfaceSysctlPath(d.deliveryName, "accept_local"), value: "1"},
@@ -332,6 +356,12 @@ func (d *tcDeliveryLink) healthyIsolated(priority uint16) (bool, error) {
 		live, err = tcFilterAttached(d.delivery, netlink.HANDLE_MIN_INGRESS, "sb_tc_deliver", tcDeliveryFilterHandle, priority)
 		return err
 	})
+	if err == nil && d.udpLookupLink != nil {
+		_, err = d.udpLookupLink.Info()
+		if err != nil {
+			return false, err
+		}
+	}
 	return live, err
 }
 
@@ -339,6 +369,11 @@ func (d *tcDeliveryLink) repairIsolated(backend *commonEBPF.TCBackend, priority 
 	live, err := d.inspectIsolatedLinks()
 	if err != nil || !live {
 		return false, !live, err
+	}
+	if d.udpLookupLink != nil {
+		if _, err = d.udpLookupLink.Info(); err != nil {
+			return false, true, nil
+		}
 	}
 	changed := false
 	// Anything that changes the private end's address after creation leaves
@@ -383,7 +418,11 @@ func (d *tcDeliveryLink) repairIsolated(backend *commonEBPF.TCBackend, priority 
 		if err != nil {
 			return err
 		}
-		return repairFilter(d.delivery, "sb_tc_deliver", tcDeliveryFilterHandle, rawTCBackend(backend).DeliveryIngressProgramFD(), &d.filter)
+		deliveryProgramFD := rawTCBackend(backend).DeliveryIngressProgramFD()
+		if d.udpLookupLink != nil {
+			deliveryProgramFD = rawTCBackend(backend).DeliveryIngressSKLookupProgramFD()
+		}
+		return repairFilter(d.delivery, "sb_tc_deliver", tcDeliveryFilterHandle, deliveryProgramFD, &d.filter)
 	})
 	return changed, false, err
 }
@@ -396,6 +435,12 @@ func (d *tcDeliveryLink) closeIsolated() error {
 		if err := d.namespace.with(func() error { return detachTCFilterOwned(&d.filter) }); err != nil {
 			return err
 		}
+	}
+	if d.udpLookupLink != nil {
+		if err := d.udpLookupLink.Close(); err != nil {
+			return err
+		}
+		d.udpLookupLink = nil
 	}
 	if d.redirect != nil {
 		// A replaced interface with the same name/index is never ours to delete.

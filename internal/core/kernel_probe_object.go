@@ -72,6 +72,18 @@ func loadTCProbeObject(plan kernelProbePlan) (string, error) {
 			detail += " The kernel selected the legacy direct-listener TCP fallback."
 		}
 	}
+	if plan.enableUDP {
+		if backend.udpListenerMap {
+			detail += " The optional SOCKMAP UDP listener path loaded; registration remains capability-selected."
+		} else {
+			detail += " The UDP listener map was not loaded; sk_lookup_udp fallback selected."
+		}
+		if backend.UDPSKLookupProgram() != nil {
+			detail += " The optional private-netns SK_LOOKUP UDP program loaded; attach remains capability-selected."
+		} else {
+			detail += " The optional private-netns SK_LOOKUP UDP program was unavailable; TC delivery fallback remains selected."
+		}
+	}
 	return detail, backend.Close()
 }
 

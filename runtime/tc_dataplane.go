@@ -104,15 +104,18 @@ type tcInterfaceAttachment struct {
 }
 
 type tcDeliveryLink struct {
-	namespace    *TCNamespace
-	returnFilter *netlink.BpfFilter
-	enableIPv6   bool
-	replyMTU     int
-	redirectName string
-	deliveryName string
-	redirect     netlink.Link
-	delivery     netlink.Link
-	filter       *netlink.BpfFilter
+	namespace         *TCNamespace
+	returnFilter      *netlink.BpfFilter
+	udpLookupLink     link.Link
+	udpLookupMode     string
+	udpLookupFallback string
+	enableIPv6        bool
+	replyMTU          int
+	redirectName      string
+	deliveryName      string
+	redirect          netlink.Link
+	delivery          netlink.Link
+	filter            *netlink.BpfFilter
 	// deliveryMAC is the private end's address programmed into the backend
 	// as every redirected frame's destination.
 	deliveryMAC commonEBPF.MACAddress

@@ -366,6 +366,10 @@ func (b *TCBackend) RegisterTCPListener(ipv6 bool, fd int) error {
 	return core.UnwrapTCBackend(b).RegisterTCPListener(ipv6, fd)
 }
 
+func (b *TCBackend) RegisterUDPListener(ipv6 bool, fd int) error {
+	return core.UnwrapTCBackend(b).RegisterUDPListener(ipv6, fd)
+}
+
 func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.AddrPort, interfaceIndex uint32, remove bool) (TCAssignment, error) {
 	return core.UnwrapTCBackend(b).LookupAssignment(protocol, source, destination, interfaceIndex, remove)
 }
@@ -440,6 +444,10 @@ func (b *TCBackend) UpdateSharedDestinationDecisions(decisions []CIDRDecision) (
 }
 func (b *TCBackend) TCPListenerLookupMode() string {
 	return core.UnwrapTCBackend(b).TCPListenerLookupMode()
+}
+
+func (b *TCBackend) UDPListenerLookupMode() string {
+	return core.UnwrapTCBackend(b).UDPListenerLookupMode()
 }
 func (b *TCBackend) RequiresRebuild() bool {
 	return b != nil && core.UnwrapTCBackend(b).RequiresRebuild()
