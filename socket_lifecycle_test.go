@@ -82,6 +82,15 @@ func TestKernelOwnedSocketLifecycleIsInert(t *testing.T) {
 	if BindSocketConn(r, socket) != socket || SocketCleanup(r, nil) != nil {
 		t.Fatal("kernel-owned socket received userspace wrapper")
 	}
+	if _, err := RegisterListener(r, inaccessibleLifecycleSocket{}); err != nil || r.registered {
+		t.Fatal("kernel-owned listener required userspace registration")
+	}
+}
+
+type inaccessibleLifecycleSocket struct{}
+
+func (inaccessibleLifecycleSocket) SyscallConn() (syscall.RawConn, error) {
+	panic("kernel-owned listener must not access the FD")
 }
 
 func TestRegisterPacketConnAfterSuccessfulBind(t *testing.T) {

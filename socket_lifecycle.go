@@ -38,7 +38,7 @@ func RegisterPacketConn(registry SocketRegistry, conn net.PacketConn) (SocketReg
 // RegisterListener publishes an already-created listener; ownership of the
 // listener and its registration remains with the caller.
 func RegisterListener(registry SocketRegistry, socket syscall.Conn) (SocketRegistration, error) {
-	if registry == nil || socket == nil {
+	if registry == nil || !registry.NeedsUserspaceRegistration() || socket == nil {
 		return SocketRegistration{}, nil
 	}
 	raw, err := socket.SyscallConn()
