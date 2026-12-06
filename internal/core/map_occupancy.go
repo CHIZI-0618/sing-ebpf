@@ -16,6 +16,7 @@ import (
 // MapOccupancy describes one sing-ebpf map observed by an explicit diagnostic
 // request. It is intentionally not collected by any runtime worker.
 type MapOccupancy struct {
+	Metadata          MapSemantics     `json:"metadata"`
 	ID                CiliumEBPF.MapID `json:"id"`
 	Name              string           `json:"name"`
 	Category          MapCategory      `json:"category"`
@@ -34,6 +35,50 @@ type MapOccupancy struct {
 	EntryBreakdown    []MapEntryCount  `json:"entry_breakdown,omitempty"`
 	Supported         bool             `json:"supported"`
 	Error             string           `json:"error,omitempty"`
+}
+
+// MapSemantics is supplied by the owning loader and map ABI. Consumers must
+// not infer lifecycle, observability or health thresholds from a map name.
+type MapSemantics struct {
+	Purpose         string `json:"purpose"`
+	Lifecycle       string `json:"lifecycle"`
+	Observable      bool   `json:"observable"`
+	Observation     string `json:"observation"`
+	WarningPercent  uint32 `json:"warning_percent,omitempty"`
+	CriticalPercent uint32 `json:"critical_percent,omitempty"`
+}
+
+const (
+	mapWarningPercent  uint32 = 85
+	mapCriticalPercent uint32 = 95
+)
+
+func (m mapMetadata) semantics(info *CiliumEBPF.MapInfo) MapSemantics {
+	m = m.normalized()
+	result := MapSemantics{Purpose: string(m.category), Lifecycle: "owner", Observable: occupancySupported(info.Type), Observation: "non_observable"}
+	if result.Observable {
+		result.Observation = "bounded_scan"
+	}
+	switch {
+	case m.category == MapCategoryConfiguredPolicy:
+		result.Lifecycle = "configuration"
+	case m.valueKind == mapValueSocketMetadata:
+		result.Purpose, result.Lifecycle = "socket_metadata", "socket"
+	case info.Type == CiliumEBPF.SkStorage:
+		result.Purpose, result.Lifecycle = "socket_storage", "socket"
+	case info.Type == CiliumEBPF.RingBuf:
+		result.Purpose, result.Lifecycle = "event_buffer", "kernel"
+	case info.Type == CiliumEBPF.Array || info.Type == CiliumEBPF.PerCPUArray:
+		result.Purpose = "control_or_counters"
+	case m.evictionMode == mapEvictionLRUSafeCache:
+		result.Purpose, result.Lifecycle = "cache", "eviction"
+	case m.category == MapCategoryRuntime:
+		result.Purpose, result.Lifecycle = "runtime_state", "flow"
+	}
+	if m.category == MapCategoryRuntime && result.Observable && m.evictionMode != mapEvictionLRUSafeCache {
+		result.WarningPercent, result.CriticalPercent = mapWarningPercent, mapCriticalPercent
+	}
+	return result
 }
 
 // MapEntryCount is an exclusive semantic group observed while a deep
@@ -153,6 +198,7 @@ func inspectMapOccupancy(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *CiliumEBP
 func inspectMapOccupancyBudget(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *CiliumEBPF.MapInfo, metadata mapMetadata, budget *mapInspectionBudget) MapOccupancy {
 	metadata = metadata.normalized()
 	item := MapOccupancy{ID: id, Name: info.Name, Category: metadata.category, Type: info.Type.String(),
+		Metadata:   metadata.semantics(info),
 		MaxEntries: info.MaxEntries, KeySize: info.KeySize, ValueSize: info.ValueSize, Flags: info.Flags,
 		OccupancyMode: "not_applicable", AllocationMode: mapAllocationMode(info),
 		EvictionMode: metadata.evictionMode, AdmissionCritical: metadata.admissionCritical}
@@ -205,11 +251,10 @@ func mapPressure(metadata mapMetadata, entries, maxEntries uint32, failed bool) 
 	if maxEntries == 0 {
 		return "unknown"
 	}
-	ratio := float64(entries) / float64(maxEntries)
 	switch {
-	case ratio >= 0.95:
+	case uint64(entries)*100 >= uint64(maxEntries)*uint64(mapCriticalPercent):
 		return "degraded"
-	case ratio >= 0.85:
+	case uint64(entries)*100 >= uint64(maxEntries)*uint64(mapWarningPercent):
 		return "warning"
 	default:
 		return "healthy"

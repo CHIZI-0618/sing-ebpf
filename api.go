@@ -63,6 +63,7 @@ type (
 	RuntimeState                   = core.RuntimeState
 	RuntimeResources               = core.RuntimeResources
 	MapCategory                    = core.MapCategory
+	MapSemantics                   = core.MapSemantics
 	MapOccupancy                   = core.MapOccupancy
 	MapEntryCount                  = core.MapEntryCount
 	MapOccupancyReport             = core.MapOccupancyReport
