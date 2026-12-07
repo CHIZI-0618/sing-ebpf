@@ -44,6 +44,7 @@ const (
 	TCMapTcStats                                 = "tc_stats"
 	TCMapTcUdpLookup                             = "tc_udp_lookup"
 	TCMapTcUidPolicy                             = "tc_uid_policy"
+	TCProgSingEbpfNetkitDelivery                 = "sing_ebpf_netkit_delivery"
 	TCProgSingEbpfSkLookupUdp                    = "sing_ebpf_sk_lookup_udp"
 	TCProgSingEbpfTcIsolatedDelivery             = "sing_ebpf_tc_isolated_delivery"
 	TCProgSingEbpfTcIsolatedDeliveryLegacy       = "sing_ebpf_tc_isolated_delivery_legacy"
@@ -101,6 +102,7 @@ type TCSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type TCProgramSpecs struct {
+	SingEbpfNetkitDelivery                 *ebpf.ProgramSpec `ebpf:"sing_ebpf_netkit_delivery"`
 	SingEbpfSkLookupUdp                    *ebpf.ProgramSpec `ebpf:"sing_ebpf_sk_lookup_udp"`
 	SingEbpfTcIsolatedDelivery             *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery"`
 	SingEbpfTcIsolatedDeliveryLegacy       *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_legacy"`
@@ -249,6 +251,7 @@ type TCVariables struct {
 //
 // It can be passed to LoadTCObjects or ebpf.CollectionSpec.LoadAndAssign.
 type TCPrograms struct {
+	SingEbpfNetkitDelivery                 *ebpf.Program `ebpf:"sing_ebpf_netkit_delivery"`
 	SingEbpfSkLookupUdp                    *ebpf.Program `ebpf:"sing_ebpf_sk_lookup_udp"`
 	SingEbpfTcIsolatedDelivery             *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery"`
 	SingEbpfTcIsolatedDeliveryLegacy       *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_legacy"`
@@ -266,6 +269,7 @@ type TCPrograms struct {
 
 func (p *TCPrograms) Close() error {
 	return _TCClose(
+		p.SingEbpfNetkitDelivery,
 		p.SingEbpfSkLookupUdp,
 		p.SingEbpfTcIsolatedDelivery,
 		p.SingEbpfTcIsolatedDeliveryLegacy,

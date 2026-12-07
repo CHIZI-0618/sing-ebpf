@@ -18,6 +18,7 @@ GENERATED := $(addprefix $(GENERATED_DIR)/,tc_bpfel.go tc_bpfel.o tc_bpfeb.go tc
 	shared_network_bpfel.go shared_network_bpfel.o shared_network_bpfeb.go shared_network_bpfeb.o icmp_echo_reply_bpfel.go icmp_echo_reply_bpfel.o icmp_echo_reply_bpfeb.go icmp_echo_reply_bpfeb.o manifest.txt)
 NATIVE_SOURCES := $(sort $(wildcard native/*.c native/*.h))
 GENERATED += $(addprefix $(GENERATED_DIR)/,map_count_bpfel.go map_count_bpfel.o map_count_bpfeb.go map_count_bpfeb.o)
+GENERATED += $(addprefix $(GENERATED_DIR)/,private_lookup_bpfel.go private_lookup_bpfel.o private_lookup_bpfeb.go private_lookup_bpfeb.o)
 
 .PHONY: generate check clean
 

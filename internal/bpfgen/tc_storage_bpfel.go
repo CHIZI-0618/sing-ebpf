@@ -45,6 +45,7 @@ const (
 	TCStorageMapTcStats                                 = "tc_stats"
 	TCStorageMapTcUdpLookup                             = "tc_udp_lookup"
 	TCStorageMapTcUidPolicy                             = "tc_uid_policy"
+	TCStorageProgSingEbpfNetkitDelivery                 = "sing_ebpf_netkit_delivery"
 	TCStorageProgSingEbpfSkLookupUdp                    = "sing_ebpf_sk_lookup_udp"
 	TCStorageProgSingEbpfTcIsolatedDelivery             = "sing_ebpf_tc_isolated_delivery"
 	TCStorageProgSingEbpfTcIsolatedDeliveryLegacy       = "sing_ebpf_tc_isolated_delivery_legacy"
@@ -102,6 +103,7 @@ type TCStorageSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type TCStorageProgramSpecs struct {
+	SingEbpfNetkitDelivery                 *ebpf.ProgramSpec `ebpf:"sing_ebpf_netkit_delivery"`
 	SingEbpfSkLookupUdp                    *ebpf.ProgramSpec `ebpf:"sing_ebpf_sk_lookup_udp"`
 	SingEbpfTcIsolatedDelivery             *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery"`
 	SingEbpfTcIsolatedDeliveryLegacy       *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_legacy"`
@@ -253,6 +255,7 @@ type TCStorageVariables struct {
 //
 // It can be passed to LoadTCStorageObjects or ebpf.CollectionSpec.LoadAndAssign.
 type TCStoragePrograms struct {
+	SingEbpfNetkitDelivery                 *ebpf.Program `ebpf:"sing_ebpf_netkit_delivery"`
 	SingEbpfSkLookupUdp                    *ebpf.Program `ebpf:"sing_ebpf_sk_lookup_udp"`
 	SingEbpfTcIsolatedDelivery             *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery"`
 	SingEbpfTcIsolatedDeliveryLegacy       *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_legacy"`
@@ -270,6 +273,7 @@ type TCStoragePrograms struct {
 
 func (p *TCStoragePrograms) Close() error {
 	return _TCStorageClose(
+		p.SingEbpfNetkitDelivery,
 		p.SingEbpfSkLookupUdp,
 		p.SingEbpfTcIsolatedDelivery,
 		p.SingEbpfTcIsolatedDeliveryLegacy,

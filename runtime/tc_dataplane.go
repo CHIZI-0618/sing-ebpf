@@ -110,6 +110,9 @@ type tcDeliveryLink struct {
 	deliveryHook       link.Link
 	returnHook         link.Link
 	netkitPrograms     []*CiliumEBPF.Program
+	privateLookup      *CiliumEBPF.Collection
+	privateLookupLink  link.Link
+	privateGeneration  uint32
 	udpLookupSelection *commonEBPF.BackendSelection
 	namespace          *TCNamespace
 	returnFilter       *netlink.BpfFilter

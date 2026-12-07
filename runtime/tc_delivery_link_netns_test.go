@@ -3,9 +3,12 @@
 package runtime
 
 import (
+	"context"
 	"errors"
+	"net"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 
 	commonEBPF "github.com/CHIZI-0618/sing-ebpf"
@@ -36,6 +39,47 @@ func TestTCNetkitHookFallbackIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer backend.Close()
+	var listener net.Listener
+	var packet net.PacketConn
+	err = n.with(func() error {
+		var err error
+		config := isolatedTestListenConfig(false)
+		config.SetMultipathTCP(false)
+		listener, err = config.Listen(context.Background(), "tcp4", "0.0.0.0:65530")
+		if err != nil {
+			return err
+		}
+		packet, err = config.ListenPacket(context.Background(), "udp4", "127.0.0.1:65530")
+		return err
+	})
+	if listener != nil {
+		defer listener.Close()
+	}
+	if packet != nil {
+		defer packet.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, socket := range []struct {
+		raw      func() (syscall.RawConn, error)
+		register func(bool, int) error
+	}{
+		{listener.(*net.TCPListener).SyscallConn, backend.RegisterTCPListener},
+		{packet.(*net.UDPConn).SyscallConn, backend.RegisterUDPListener},
+	} {
+		raw, err := socket.raw()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var registerErr error
+		if err = raw.Control(func(fd uintptr) { registerErr = socket.register(false, int(fd)) }); err != nil {
+			t.Fatal(err)
+		}
+		if registerErr != nil {
+			t.Fatal(registerErr)
+		}
+	}
 	original := attachDeliveryNetkit
 	defer func() { attachDeliveryNetkit = original }()
 	calls := 0

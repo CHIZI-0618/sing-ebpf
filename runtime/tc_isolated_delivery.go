@@ -135,6 +135,10 @@ func (d *tcDataPlane) createIsolatedTCDeliveryCandidate(kind string) (*tcDeliver
 		return owner, E.New("netkit candidate created link type ", host.Type())
 	}
 	owner.redirect = host
+	// Fail before consulting listener state on an incomplete backend.
+	if rawTCBackend(d.backend).IsolatedReturnProgramFD() < 0 {
+		return owner, E.New("TC eBPF program is unavailable")
+	}
 	if err = netlink.LinkSetUp(owner.redirect); err != nil {
 		return owner, err
 	}
@@ -415,6 +419,9 @@ func (d *tcDeliveryLink) repairIsolated(backend *commonEBPF.TCBackend, priority 
 		}
 	}
 	if d.hookSelection.Selected != "clsact" {
+		if d.privateLookup != nil && d.privateGeneration != rawTCBackend(backend).NetworkGeneration() {
+			return false, true, nil
+		}
 		if healthy, hookErr := d.isolatedHooksHealthy(); hookErr != nil || !healthy {
 			return false, true, hookErr
 		}

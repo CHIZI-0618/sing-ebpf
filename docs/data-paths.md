@@ -94,7 +94,9 @@ rolls back the candidate and retries with veth. Diagnostics identify the actual
 link and hook separately. Netkit first attempts native primary/peer hooks,
 loading the existing packet logic with the corresponding expected attach types.
 Both links attach through the host end: primary delivers to the private peer,
-peer handles replies. A rejected load or attachment closes the partial links
+peer handles replies. Native transmit cannot assign a peer-namespace socket.
+It requires every enabled listener in SOCKMAP and a private-netns SK_LOOKUP
+link; unsupported listeners retain TCX/clsact delivery. A rejected load or attachment closes the partial links
 and programs before trying TCX ingress, then clsact ingress. Veth uses the same
 TCX/clsact fallback. A failed setup of that chain rolls back the pair before
 trying veth. Link selection alone is not evidence of a measured performance gain.
@@ -123,6 +125,17 @@ Object loading alone is insufficient: listener registration and namespace-link
 attachment must succeed. Otherwise TC retains SOCKMAP or direct UDP lookup.
 Direct TC lookup substitutes the internal listener endpoint for lookup without
 changing the delivered packet tuple.
+
+Native netkit uses a separate private-entry lookup object. Its frozen gate
+contains the private peer ifindex and network generation. The primary hook
+accepts only the trusted delivery marker after assignment publication; the
+namespace hook requires that ingress and the current generation before choosing
+a TCP or UDP listener. This replaces the UDP five-tuple HASH lookup with a
+single-entry ARRAY lookup. A network handover revokes the old gate and creates
+a new pair, preventing queued packets on a retired entry from matching a new
+generation. `TCRuntime.SetNetworkGeneration` coordinates that replacement;
+direct backend changes are detected by the health check. Legacy TC delivery
+retains its tuple/generation validation and direct-listener fallbacks.
 
 ### Assignment and return state
 

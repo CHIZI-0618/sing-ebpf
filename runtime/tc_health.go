@@ -49,6 +49,9 @@ func (d *tcDataPlane) healthCheck(
 		return false, err
 	}
 	if d.delivery != nil {
+		if d.delivery.privateLookup != nil && d.delivery.privateGeneration != rawTCBackend(d.backend).NetworkGeneration() {
+			return false, nil
+		}
 		if d.namespace != nil {
 			mtu, mtuErr := d.isolatedReplyMTU(localInterface, sharedInterfaces)
 			if mtuErr != nil || mtu != d.delivery.replyMTU {

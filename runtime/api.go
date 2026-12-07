@@ -45,9 +45,29 @@ type TCRuntime interface {
 	AttachmentStateChanged(localInterface string, sharedInterfaces []string) (bool, error)
 	AttachmentDiagnostics() []core.AttachmentInfo
 	UpdateHostAddresses(hostAddresses []netip.Addr) error
+	SetNetworkGeneration(generation uint32) error
 	Disable() error
 	IsClosed() bool
 	Close() error
+}
+
+// SetNetworkGeneration revokes private-entry gates before replacing the pair.
+// Legacy tuple-validated delivery requires no pair replacement.
+func (d *tcDataPlane) SetNetworkGeneration(generation uint32) error {
+	d.access.Lock()
+	if d.backend == nil || d.closing {
+		d.access.Unlock()
+		return E.New("TC eBPF data plane is closed")
+	}
+	err := d.backend.SetNetworkGeneration(generation)
+	rebuild := err == nil && d.delivery != nil && d.delivery.privateLookup != nil &&
+		d.delivery.privateGeneration != rawTCBackend(d.backend).NetworkGeneration()
+	d.access.Unlock()
+	if err != nil || !rebuild {
+		return err
+	}
+	_, err = d.repairInfrastructure()
+	return err
 }
 
 // TCRuntimeConfig contains only mechanism-level startup state.

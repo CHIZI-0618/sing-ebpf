@@ -233,7 +233,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if err != nil {
 		t.Fatal(err)
 	}
-	if skLookupReady && d.delivery.udpLookupMode != "sk_lookup" {
+	if skLookupReady && d.delivery.udpLookupMode != "sk_lookup" && d.delivery.udpLookupMode != "private_sk_lookup" {
 		t.Logf("UDP SK_LOOKUP attach fell back to %s (%s)", d.delivery.udpLookupMode, d.delivery.udpLookupFallback)
 	}
 	selection := d.delivery.deliverySelection.Selected
@@ -241,7 +241,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if want := os.Getenv("SING_EBPF_TEST_DELIVERY_LINK"); want != "" && selection != want {
 		t.Fatalf("delivery selection=%+v, want %s", d.delivery.deliverySelection, want)
 	}
-	if want := os.Getenv("SING_EBPF_TEST_DELIVERY_HOOK"); want != "" && d.delivery.hookSelection.Selected != want {
+	if want := os.Getenv("SING_EBPF_TEST_DELIVERY_HOOK"); want != "" && rawTCBackend(backend).PrivateLookupReady() && d.delivery.hookSelection.Selected != want {
 		t.Fatalf("delivery hook=%+v, want %s", d.delivery.hookSelection, want)
 	}
 	t.Logf("delivery hook=%+v", d.delivery.hookSelection)
@@ -450,7 +450,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if healthy, err := d.healthCheck(localInterface, sharedInterfaces, nil); err != nil || !healthy {
 		t.Fatalf("health=%v err=%v", healthy, err)
 	}
-	for _, fault := range []string{"mtu", "return_filter", "delivery_filter", "delivery_mac", "time_wait", "veth"} {
+	for _, fault := range []string{"mtu", "return_filter", "delivery_filter", "delivery_mac", "time_wait", "generation", "veth"} {
 		switch fault {
 		case "time_wait":
 			err = n.with(func() error {
@@ -459,6 +459,13 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 			})
 		case "mtu":
 			err = netlink.LinkSetMTU(host, 1280)
+		case "generation":
+			// Model a caller advancing the backend directly. The watchdog must
+			// replace a revoked private gate instead of declaring it healthy.
+			if d.delivery.privateLookup == nil {
+				continue
+			}
+			err = backend.SetNetworkGeneration(d.delivery.privateGeneration + 1)
 		case "return_filter":
 			if d.delivery.returnHook != nil {
 				err = d.delivery.returnHook.Close()

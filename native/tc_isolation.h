@@ -281,6 +281,29 @@ int sing_ebpf_tc_isolated_delivery_sk_lookup_udp(struct __sk_buff *skb) {
     return isolated_delivery(skb, true, true, true);
 }
 
+// Native netkit runs before the packet crosses the namespace boundary.
+// Socket assignment must therefore wait for the peer namespace's SK_LOOKUP.
+SEC("classifier/isolated_netkit_delivery")
+int sing_ebpf_netkit_delivery(struct __sk_buff *skb) {
+    const struct sb_tc_control *control = load_control();
+    if (control == 0 || control->enabled == 0U || skb->cb[0] != SB_TC_DELIVERY_MAGIC)
+        return TC_ACT_SHOT;
+    struct sb_tc_assign_key flow;
+    __u8 mac[6];
+    if (parse_flow(skb, control, SB_TC_FLAG_LOCAL_IPV6 | SB_TC_FLAG_SHARED_IPV6,
+            true, false, &flow, mac, 0) != SB_TC_PARSE_FLOW) return TC_ACT_SHOT;
+    // A failed UDP mirror publication takes the legacy direct-lookup path.
+    // Native transmit cannot run that lookup in the peer namespace: fail closed
+    // rather than delivering a datagram whose assignment was not published.
+    if (flow.protocol == IPPROTO_UDP_VALUE && skb->cb[1] != SB_TC_DELIVERY_UDP_LOOKUP)
+        return TC_ACT_SHOT;
+    skb->cb[0] = 0U;
+    skb->cb[1] = 0U;
+    if (skb_change_type(skb, 0U) != 0) return TC_ACT_SHOT;
+    skb->mark = control->routing_mark;
+    return TC_ACT_OK;
+}
+
 SEC("classifier/isolated_return")
 int sing_ebpf_tc_isolated_return(struct __sk_buff *skb) {
     const struct sb_tc_control *control = load_control();

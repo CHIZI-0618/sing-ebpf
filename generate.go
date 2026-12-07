@@ -2,6 +2,8 @@
 
 package singebpf
 
+//go:generate go run github.com/cilium/ebpf/cmd/bpf2go -no-global-types -target bpfel,bpfeb -tags with_ebpf -go-package bpfgen -output-dir internal/bpfgen -output-stem private_lookup PrivateLookup native/private_lookup.bpf.c
+
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go -no-global-types -target bpfel,bpfeb -tags with_ebpf -go-package bpfgen -output-dir internal/bpfgen -output-stem map_count MapCount native/map_count.bpf.c -- -g
 
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go -no-global-types -target bpfel,bpfeb -tags with_ebpf -go-package bpfgen -output-dir internal/bpfgen -output-stem tc TC native/tc.bpf.c

@@ -22,23 +22,12 @@ func (d *tcDeliveryLink) attachIsolatedHooks(backend *commonEBPF.TCBackend, prio
 	d.hookSelection = commonEBPF.BackendSelection{Requested: "tcx", Probed: "unknown"}
 	if d.redirect.Type() == "netkit" {
 		d.hookSelection.Requested = "netkit"
-		programs, err := rawTCBackend(backend).LoadNetkitDeliveryPrograms(d.udpLookupLink != nil)
-		stage := "object_load"
-		if err == nil {
-			d.netkitPrograms = programs
-			stage = "attach"
-			d.deliveryHook, err = attachDeliveryNetkit(link.NetkitOptions{Interface: d.redirect.Attrs().Index,
-				Program: programs[0], Attach: CiliumEBPF.AttachNetkitPrimary})
-			if err == nil {
-				d.returnHook, err = attachDeliveryNetkit(link.NetkitOptions{Interface: d.redirect.Attrs().Index,
-					Program: programs[1], Attach: CiliumEBPF.AttachNetkitPeer})
-			}
-		}
+		err := d.attachNativeDelivery(backend)
 		if err == nil {
 			d.hookSelection.Verify("netkit", "attach")
 			return nil
 		}
-		d.hookSelection.Reject("netkit", stage, "netkit_hook_unavailable", err)
+		d.hookSelection.Reject("netkit", "setup", "netkit_hook_unavailable", err)
 		if closeErr := d.closeDeliveryHooks(); closeErr != nil {
 			return E.Errors(err, closeErr)
 		}
@@ -93,6 +82,48 @@ func (d *tcDeliveryLink) attachIsolatedHooks(backend *commonEBPF.TCBackend, prio
 	return err
 }
 
+func (d *tcDeliveryLink) attachNativeDelivery(backend *commonEBPF.TCBackend) error {
+	if !rawTCBackend(backend).PrivateLookupReady() {
+		return E.New("native netkit requires registered SOCKMAP listeners")
+	}
+	d.privateGeneration = rawTCBackend(backend).NetworkGeneration()
+	var err error
+	d.privateLookup, err = rawTCBackend(backend).LoadPrivateLookup(uint32(d.delivery.Attrs().Index), d.privateGeneration)
+	if err != nil {
+		return err
+	}
+	err = d.namespace.with(func() error {
+		var attachErr error
+		d.privateLookupLink, attachErr = link.AttachNetNs(int(d.namespace.handle), d.privateLookup.Programs["sing_ebpf_private_lookup"])
+		return attachErr
+	})
+	if err != nil {
+		return err
+	}
+	programs, err := rawTCBackend(backend).LoadNetkitDeliveryPrograms()
+	if err == nil {
+		d.netkitPrograms = programs
+		d.deliveryHook, err = attachDeliveryNetkit(link.NetkitOptions{Interface: d.redirect.Attrs().Index,
+			Program: programs[0], Attach: CiliumEBPF.AttachNetkitPrimary})
+		if err == nil {
+			d.returnHook, err = attachDeliveryNetkit(link.NetkitOptions{Interface: d.redirect.Attrs().Index,
+				Program: programs[1], Attach: CiliumEBPF.AttachNetkitPeer})
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if d.udpLookupLink != nil {
+		if err = d.udpLookupLink.Close(); err != nil {
+			return err
+		}
+		d.udpLookupLink = nil
+		d.udpLookupMode = "private_sk_lookup"
+		d.udpLookupFallback = ""
+	}
+	return nil
+}
+
 func (d *tcDeliveryLink) closeDeliveryHooks() error {
 	for _, owner := range []*link.Link{&d.deliveryHook, &d.returnHook} {
 		if *owner != nil {
@@ -101,6 +132,16 @@ func (d *tcDeliveryLink) closeDeliveryHooks() error {
 			}
 			*owner = nil
 		}
+	}
+	if d.privateLookupLink != nil {
+		if err := d.privateLookupLink.Close(); err != nil {
+			return err
+		}
+		d.privateLookupLink = nil
+	}
+	if d.privateLookup != nil {
+		d.privateLookup.Close()
+		d.privateLookup = nil
 	}
 	for len(d.netkitPrograms) > 0 {
 		program := d.netkitPrograms[0]
@@ -138,6 +179,12 @@ func deliveryHookAttached(hook link.Link, index int, attach CiliumEBPF.AttachTyp
 
 func (d *tcDeliveryLink) isolatedHooksHealthy() (bool, error) {
 	if d.hookSelection.Selected == "netkit" {
+		if d.privateLookupLink == nil || d.privateLookup == nil {
+			return false, nil
+		}
+		if _, err := d.privateLookupLink.Info(); err != nil {
+			return false, err
+		}
 		ok, err := deliveryHookAttached(d.deliveryHook, d.redirect.Attrs().Index, CiliumEBPF.AttachNetkitPrimary, true)
 		if err != nil || !ok {
 			return false, err
