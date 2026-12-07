@@ -29,7 +29,16 @@ original peer when the listener replies from the token address.
 
 The TCP token map is an LRU map so abandoned attempts cannot permanently exhaust
 it. UDP uses socket-release cleanup when the optional hook is available and a
-bounded LRU variant otherwise. Connected peer state uses non-cloned socket
+bounded LRU variant otherwise. In the LRU variant, the recovery scheduler's
+periodic pass reclaims UDP redirect and token state whose socket cookie is no
+longer reported by `NETLINK_SOCK_DIAG`, so state of released sockets does not
+wait for eviction. The map scan precedes the socket dump and every deletion
+rechecks the owning cookie; a socket created during the pass is therefore
+retained. Reclaimed original destinations enter the recovery map, as socket
+release would. The socket dump covers only the backend's network namespace: a
+pass is skipped and reported as `foreign_network_namespace` while any process
+uses another one. Namespaces referenced only by a file descriptor or bind mount
+are not detected. Connected peer state uses non-cloned socket
 storage when the map type and helper are available, independently of release
 support, because the kernel frees it with the socket. Otherwise it uses
 cookie-keyed peer maps. Coarse-time objects retain a precise-time fallback.

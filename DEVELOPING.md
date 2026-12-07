@@ -178,7 +178,9 @@ legacy TCP lookup, an MPTCP TCP listener (the Go default since Go 1.24, which a
 SOCKMAP rejects) → listener lookup by port for that family only, which needs a
 wildcard bind, any other listener the SOCKMAP rejects → direct listener lookup
 selected at registration,
-cgroup socket-release notification → bounded LRU cleanup,
+cgroup socket-release notification → bounded LRU cleanup with periodic
+socket-diagnostics reclaim of released sockets, skipped while another network
+namespace is in use,
 connected TCP/UDP peer state → non-cloned `BPF_MAP_TYPE_SK_STORAGE` when the
 kernel exposes socket-storage support, independently of socket release,
 otherwise the cookie-keyed peer maps remain the compatibility path,

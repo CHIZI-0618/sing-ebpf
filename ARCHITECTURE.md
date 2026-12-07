@@ -299,8 +299,11 @@ recovery and partial-scan continuation. The consumer owns the release-event
 reader and its application callbacks, then enqueues value-only events. Kernel
 ring-buffer loss and userspace queue overflow remain separate signals. Healthy
 event-driven operation checks the loss counter without scanning maps; a failed
-reader selects periodic bounded recovery. `Stop` cancels and joins the worker
-before the backend closes. A stopped scheduler cannot restart.
+reader selects periodic bounded recovery. Without a socket-release hook, each
+periodic pass also reclaims UDP state of sockets absent from a socket-diagnostics
+dump when the backend implements `ReclaimReleasedUDPSockets`; the backend
+reports passes that cannot verify liveness as skipped. `Stop` cancels and joins
+the worker before the backend closes. A stopped scheduler cannot restart.
 
 Both the event channel and pending release-deadline heap are bounded by
 `QueueSize`. A full buffer requests bounded recovery with a follow-up after the

@@ -71,6 +71,7 @@ type (
 	CgroupDiagnostics              = core.CgroupDiagnostics
 	UDPReleaseEvent                = core.UDPReleaseEvent
 	UDPRecoverySweepResult         = core.UDPRecoverySweepResult
+	UDPSocketReclaimResult         = core.UDPSocketReclaimResult
 )
 
 const (
@@ -82,6 +83,11 @@ const (
 	CgroupUDPStatUDPPeerFailure           = core.CgroupUDPStatUDPPeerFailure
 	CgroupUDPStatTCPPeerFailure           = core.CgroupUDPStatTCPPeerFailure
 	CgroupUDPStatUDPRecoveryFailure       = core.CgroupUDPStatUDPRecoveryFailure
+)
+
+const (
+	UDPSocketReclaimNotRequired      = core.UDPSocketReclaimNotRequired
+	UDPSocketReclaimForeignNamespace = core.UDPSocketReclaimForeignNamespace
 )
 
 const (
