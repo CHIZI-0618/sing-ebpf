@@ -55,12 +55,14 @@ Android common commits and each branch's x86 GKI baseline: Android 12 / 5.4,
 Android 13 / 5.10, Android 14 / 5.15 and 6.1, Android 15 / 6.6, Android 16 /
 6.12, and Android 17 / 6.18. Only VM transport and test-network facilities are
 added. The 5.4 and 5.10 profiles are build/configuration checks because the
-pinned GKI guests cannot mount the current VM runner's second 9p share; their
-upstream counterparts retain full runtime coverage. Profiles from 5.15 onward
-run the selected eBPF paths in the guest. Kernel BTF is disabled only for the
-6.12 and 6.18 GKI test builds whose Android common per-CPU variables exceed the
-host pahole limit; the upstream matrix separately exercises BTF-backed optional
-paths.
+pinned GKI guests cannot mount the current VM runner's second 9p share. The
+Android 17 / 6.18 profile is also build-only because that pinned x86 GKI kernel
+faults during early memory initialization under the hosted QEMU runner, before
+any eBPF test can start. Their upstream counterparts retain full runtime
+coverage. Profiles from 5.15 through 6.12 run the selected eBPF paths in the
+guest. Kernel BTF is disabled only for the 6.12 and 6.18 GKI test builds whose
+Android common per-CPU variables exceed the host pahole limit; the upstream
+matrix separately exercises BTF-backed optional paths.
 
 This workflow covers Android common patchsets, GKI configuration and verifier
 behaviour; it does not replace ARM64 Android devices with vendor modules,
