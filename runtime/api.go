@@ -39,6 +39,7 @@ func AvailableLocalTCInterface(enabled bool, interfaceName string) (string, erro
 type TCRuntime interface {
 	Backend() *core.TCBackend
 	TCDiagnostics() core.TCDiagnostics
+	RuntimeResources() core.RuntimeResources
 	Reconcile(localInterface string, sharedInterfaces []string, hostAddresses []netip.Addr) error
 	HealthCheck(localInterface string, sharedInterfaces []string, hostAddresses []netip.Addr) (bool, error)
 	RepairInfrastructure() (bool, error)
@@ -49,6 +50,24 @@ type TCRuntime interface {
 	Disable() error
 	IsClosed() bool
 	Close() error
+}
+
+// RuntimeResources includes the actual caller-owned native hooks and private
+// lookup object in addition to the backend's shared resources.
+func (d *tcDataPlane) RuntimeResources() (resources core.RuntimeResources) {
+	d.access.Lock()
+	defer d.access.Unlock()
+	if d.backend == nil {
+		return
+	}
+	resources = d.backend.RuntimeResources()
+	if d.delivery != nil {
+		extra := rawTCBackend(d.backend).DeliveryResources(d.delivery.netkitPrograms, d.delivery.privateLookup)
+		resources.Programs = append(resources.Programs, extra.Programs...)
+		resources.Maps = append(resources.Maps, extra.Maps...)
+		resources.Error = E.Errors(resources.Error, extra.Error)
+	}
+	return
 }
 
 // SetNetworkGeneration revokes private-entry gates before replacing the pair.

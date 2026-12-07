@@ -245,6 +245,19 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		t.Fatalf("delivery hook=%+v, want %s", d.delivery.hookSelection, want)
 	}
 	t.Logf("delivery hook=%+v", d.delivery.hookSelection)
+	if d.delivery.privateLookup != nil {
+		resources := d.RuntimeResources()
+		if resources.Error != nil {
+			t.Fatal(resources.Error)
+		}
+		found := false
+		for _, program := range resources.Programs {
+			found = found || program.Name == "sb_private_lkup"
+		}
+		if !found {
+			t.Fatal("native private lookup missing from owned resource diagnostics")
+		}
+	}
 	t.Logf("UDP listener=%s sk_lookup_ready=%v delivery_mode=%s fallback=%s", backend.UDPListenerLookupMode(), skLookupReady, d.delivery.udpLookupMode, d.delivery.udpLookupFallback)
 	if err = backend.Enable(); err != nil {
 		t.Fatal(err)
@@ -466,6 +479,20 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 				continue
 			}
 			err = backend.SetNetworkGeneration(d.delivery.privateGeneration + 1)
+			if err == nil {
+				// The old, still-attached gate must reject a new-generation
+				// packet before the watchdog replaces the delivery pair.
+				if _, err = client.Write([]byte("revoked-entry")); err != nil {
+					t.Fatal(err)
+				}
+				udp.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+				if _, _, readErr := udp.ReadFrom(make([]byte, 64)); readErr == nil {
+					t.Fatal("retired private entry delivered a packet")
+				} else if timeout, ok := readErr.(net.Error); !ok || !timeout.Timeout() {
+					t.Fatal(readErr)
+				}
+				udp.SetReadDeadline(time.Time{})
+			}
 		case "return_filter":
 			if d.delivery.returnHook != nil {
 				err = d.delivery.returnHook.Close()
