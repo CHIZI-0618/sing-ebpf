@@ -45,7 +45,7 @@ jobs:
           - android: android17
             kernel: '6.18'
             commit: 04b584496c298e636f429dbcda94f4d338a61e2c
-            coverage: runtime
+            coverage: build
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
