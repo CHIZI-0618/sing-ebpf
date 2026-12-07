@@ -8,11 +8,24 @@ export SING_EBPF_INTEGRATION=1
 export SING_EBPF_VERIFIER_AUDIT=1
 export PATH="$PWD/.kernel-tests/bin:$PATH"
 
+if [ -n "${SING_EBPF_GKI_PROFILE:-}" ]; then
+  case "$SING_EBPF_GKI_PROFILE" in
+    5.10) export SING_EBPF_TEST_TCP_CONSUME=lookup_only ;;
+    5.15|6.1|6.6|6.12|6.18) export SING_EBPF_TEST_TCP_CONSUME=lookup_and_delete ;;
+    *) echo "unsupported GKI profile: $SING_EBPF_GKI_PROFILE" >&2; exit 1 ;;
+  esac
+  # GKI profiles test Android common configuration and verifier behaviour.
+  # Vendor-specific hooks and permissions still require physical devices.
+  .kernel-tests/core.test -test.v
+  .kernel-tests/runtime.test -test.v
+  exit
+fi
+
 # These are expectations for pinned test guests, not production version gates.
 # The 5.10 HASH rejects atomic consume; newer guests must exercise that command.
 case "$(uname -r)" in
   5.10.*) export SING_EBPF_TEST_TCP_CONSUME=lookup_only ;;
-  6.6.*|6.12.*|6.18.*|7.*) export SING_EBPF_TEST_TCP_CONSUME=lookup_and_delete ;;
+  5.15.*|6.1.*|6.6.*|6.12.*|6.18.*|7.*) export SING_EBPF_TEST_TCP_CONSUME=lookup_and_delete ;;
 esac
 
 case "$(uname -r)" in

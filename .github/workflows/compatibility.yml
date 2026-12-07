@@ -3,7 +3,13 @@ name: Kernel compatibility
 on:
   push:
     branches: [dev]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
   workflow_dispatch:
 
 concurrency:
@@ -17,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kernel: [4.19.325, 5.4.290, 5.10.240, 6.6.110, 6.12.121, 6.18.67, 7.3.8]
+        kernel: [4.19.325, 5.4.290, 5.10.240, 5.15.227, 6.1.194, 6.6.110, 6.12.121, 6.18.67, 7.3.8]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
