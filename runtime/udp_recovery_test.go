@@ -370,6 +370,104 @@ func TestUDPRecoverySchedulerFallbackReclaimsReleasedSockets(t *testing.T) {
 	}
 }
 
+func TestUDPRecoverySchedulerFallbackReclaimPressure(t *testing.T) {
+	high := core.UDPSocketReclaimResult{Complete: true, Usage: core.MapUsage{Entries: 80, Capacity: 100}}
+	low := core.UDPSocketReclaimResult{Complete: true, Usage: core.MapUsage{Entries: 10, Capacity: 100}}
+	partial := core.UDPSocketReclaimResult{}
+	backend := &testUDPReclaimBackend{
+		testUDPRecoveryBackend: newTestUDPRecoveryBackend(),
+		reclaims:               make(chan uint32, 16),
+		results:                []core.UDPSocketReclaimResult{high, partial, high, low, low, low},
+	}
+	config := testUDPRecoverySchedule()
+	config.FallbackInterval = 300 * time.Millisecond
+	config.WatchdogInterval = config.FallbackInterval
+	config.PressureInterval = time.Millisecond
+	scheduler := NewUDPRecoveryScheduler(backend, config, UDPRecoveryHooks{})
+	scheduler.Start(t.Context(), false)
+	defer scheduler.Stop()
+	waitReclaim := func(timeout time.Duration) {
+		t.Helper()
+		select {
+		case <-backend.reclaims:
+		case <-time.After(timeout):
+			t.Fatal("timed out waiting for released socket reclaim")
+		}
+	}
+	waitReclaim(time.Second)
+	started := time.Now()
+	for range 5 {
+		waitReclaim(time.Second)
+	}
+	if elapsed := time.Since(started); elapsed >= config.FallbackInterval {
+		t.Fatalf("pressure passes took %v, not faster than the %v fallback interval", elapsed, config.FallbackInterval)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		diagnostics := scheduler.Diagnostics()
+		if !diagnostics.ReleasedSocketPressure && diagnostics.ReleasedSocketPressures == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pressure diagnostics = %+v", diagnostics)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestUDPRecoverySchedulerReclaimRateEntersPressure(t *testing.T) {
+	churn := core.UDPSocketReclaimResult{Complete: true, Reclaimed: 200, Usage: core.MapUsage{Entries: 5, Capacity: 100}}
+	backend := &testUDPReclaimBackend{
+		testUDPRecoveryBackend: newTestUDPRecoveryBackend(),
+		reclaims:               make(chan uint32, 16),
+		results:                []core.UDPSocketReclaimResult{churn},
+	}
+	config := testUDPRecoverySchedule()
+	config.FallbackInterval = 50 * time.Millisecond
+	config.WatchdogInterval = config.FallbackInterval
+	scheduler := NewUDPRecoveryScheduler(backend, config, UDPRecoveryHooks{})
+	scheduler.Start(t.Context(), false)
+	defer scheduler.Stop()
+	deadline := time.Now().Add(time.Second)
+	for {
+		diagnostics := scheduler.Diagnostics()
+		if diagnostics.ReleasedSocketPressure && diagnostics.ReleasedSocketPressures == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pressure diagnostics = %+v", diagnostics)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestUDPRecoverySchedulerSkippedReclaimLeavesPressure(t *testing.T) {
+	backend := &testUDPReclaimBackend{
+		testUDPRecoveryBackend: newTestUDPRecoveryBackend(),
+		reclaims:               make(chan uint32, 16),
+		results: []core.UDPSocketReclaimResult{
+			{Complete: true, Usage: core.MapUsage{Entries: 90, Capacity: 100}},
+			{Complete: true, Skipped: core.UDPSocketReclaimForeignNamespace},
+		},
+	}
+	config := testUDPRecoverySchedule()
+	config.PressureInterval = time.Millisecond
+	scheduler := NewUDPRecoveryScheduler(backend, config, UDPRecoveryHooks{})
+	scheduler.Start(t.Context(), false)
+	defer scheduler.Stop()
+	deadline := time.Now().Add(time.Second)
+	for {
+		diagnostics := scheduler.Diagnostics()
+		if diagnostics.ReleasedSocketPressures == 1 && diagnostics.ReleasedSocketScanSkips == 1 && !diagnostics.ReleasedSocketPressure {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pressure diagnostics = %+v", diagnostics)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestUDPRecoverySchedulerEventDrivenDoesNotReclaim(t *testing.T) {
 	backend := &testUDPReclaimBackend{testUDPRecoveryBackend: newTestUDPRecoveryBackend(), reclaims: make(chan uint32, 16)}
 	scheduler := NewUDPRecoveryScheduler(backend, testUDPRecoverySchedule(), UDPRecoveryHooks{})

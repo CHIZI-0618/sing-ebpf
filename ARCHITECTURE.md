@@ -302,7 +302,9 @@ event-driven operation checks the loss counter without scanning maps; a failed
 reader selects periodic bounded recovery. Without a socket-release hook, each
 periodic pass also reclaims UDP state of sockets absent from a socket-diagnostics
 dump when the backend implements `ReclaimReleasedUDPSockets`; the backend
-reports passes that cannot verify liveness as skipped. `Stop` cancels and joins
+reports passes that cannot verify liveness as skipped. Map occupancy projected
+from those passes and their reclaim rate shortens the interval to
+`PressureInterval` under pressure. `Stop` cancels and joins
 the worker before the backend closes. A stopped scheduler cannot restart.
 
 Both the event channel and pending release-deadline heap are bounded by

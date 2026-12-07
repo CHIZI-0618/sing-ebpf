@@ -22,6 +22,7 @@ type UDPSocketReclaimResult struct {
 	Reclaimed uint32
 	Complete  bool
 	Skipped   string
+	Usage     MapUsage
 }
 
 type udpReclaimCandidate struct {
@@ -36,7 +37,7 @@ func (b *CgroupBackend) ReclaimReleasedUDPSockets(budget uint32) (UDPSocketRecla
 func (b *CgroupBackend) reclaimReleasedUDPSockets(
 	budget uint32,
 	collect func(map[uint64]struct{}) (string, error),
-) (UDPSocketReclaimResult, error) {
+) (result UDPSocketReclaimResult, err error) {
 	if b == nil {
 		return UDPSocketReclaimResult{}, errBackendClosed
 	}
@@ -79,7 +80,16 @@ func (b *CgroupBackend) reclaimReleasedUDPSockets(
 	if err != nil {
 		return UDPSocketReclaimResult{}, E.Cause(err, "scan UDP token state")
 	}
-	result := UDPSocketReclaimResult{
+	if redirectScan.Restarted {
+		store.redirectReclaimed = 0
+	}
+	if tokenScan.Restarted {
+		store.tokenReclaimed = 0
+	}
+	defer func() {
+		result.Usage = store.finishReclaimTraversal(redirectScan, tokenScan, capacity)
+	}()
+	result = UDPSocketReclaimResult{
 		Scanned:  redirectScan.Scanned + tokenScan.Scanned,
 		Complete: redirectScan.Complete && tokenScan.Complete,
 	}
@@ -121,6 +131,7 @@ func (b *CgroupBackend) reclaimReleasedUDPSocketLocked(key listenerLookupKey, co
 		if err = deleteMap(b.runtime.udp_token_map_fd, unsafe.Pointer(&cookie)); err != nil && !errors.Is(err, unix.ENOENT) {
 			return reclaimed, E.Cause(err, "delete released UDP token")
 		}
+		b.recovery.tokenReclaimed++
 		reclaimed = true
 	} else if err != nil && !errors.Is(err, unix.ENOENT) {
 		return reclaimed, E.Cause(err, "lookup released UDP token")
@@ -157,5 +168,6 @@ func (b *CgroupBackend) reclaimReleasedUDPSocketLocked(key listenerLookupKey, co
 	if err = deleteMap(b.udpRedirectMapFD, unsafe.Pointer(&key)); err != nil && !errors.Is(err, unix.ENOENT) {
 		return reclaimed, E.Cause(err, "delete released UDP redirect")
 	}
+	b.recovery.redirectReclaimed++
 	return true, nil
 }
