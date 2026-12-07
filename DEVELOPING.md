@@ -140,6 +140,22 @@ compile successfully and still corrupt lookup semantics.
 
 ## Capability and fallback changes
 
+### Verifier budget audit
+
+Set `SING_EBPF_VERIFIER_AUDIT=1` when running the TC and cgroup object-selection
+integration matrices. CI records `verified_insns` where available, translated
+instruction bytes and JIT bytes for each actually loaded variant. Modern
+programs reaching 800,000 processed instructions fail the audit, leaving
+headroom below the million-instruction complexity limit. Older kernels may
+not expose the processed count; object-load success remains mandatory.
+
+Compare the same compiler, object selection and kernel before changing
+inlining. Global BPF subprograms can reduce repeated verifier state exploration,
+but are not a throughput optimization by themselves. Keep them out of legacy
+objects unless the compatibility matrix proves their supported argument and
+context rules. If state grows, capture the failed verifier log and identify the
+branch/subprogram responsible before introducing a modern-only variant.
+
 Kernel release numbers are not positive capability evidence. Vendor kernels
 backport and disable facilities independently. A new optional path needs:
 

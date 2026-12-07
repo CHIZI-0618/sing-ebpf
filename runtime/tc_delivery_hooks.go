@@ -189,7 +189,9 @@ func (d *tcDeliveryLink) isolatedHooksHealthy() (bool, error) {
 		if err != nil || !ok {
 			return false, err
 		}
-		return deliveryHookAttached(d.returnHook, d.redirect.Attrs().Index, CiliumEBPF.AttachNetkitPeer, true)
+		// BPF_LINK_CREATE targets the primary, but link info identifies the
+		// resolved peer device for a peer hook.
+		return deliveryHookAttached(d.returnHook, d.delivery.Attrs().Index, CiliumEBPF.AttachNetkitPeer, true)
 	}
 	ok, err := deliveryHookAttached(d.returnHook, d.redirect.Attrs().Index, CiliumEBPF.AttachTCXIngress, false)
 	if err != nil || !ok {
