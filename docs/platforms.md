@@ -40,13 +40,23 @@ not increase the older veth path's feature floor. TCX remains optional at every
 priority. Version boundaries describe upstream facilities, not positive probes.
 
 The compatibility workflow pins restricted 4.19.325 and 5.4.290 profiles,
-full-path 5.10.240 and 6.6.110 profiles, and NETKIT-enabled 6.12.121, 6.18.67
-and 7.3.8 profiles. The newer profiles require actual native netkit delivery and
+full-path 5.10.240, 5.15.227, 6.1.194 and 6.6.110 profiles, and NETKIT-enabled
+6.12.121, 6.18.67 and 7.3.8 profiles. Linux 5.15 and 6.1 cover major Android
+GKI generations and close otherwise large compatibility gaps. The newer
+profiles require actual native netkit delivery and
 exercise partial native-hook failure followed by TCX fallback; older
 ones exercise veth where socket assignment is supported. See
 [Developing](../DEVELOPING.md#compatibility-ci-and-performance-evidence) and the
 workflow/test runner for exact gates. These jobs do not certify all vendor
 kernels, physical-NIC offloads or OpenWrt firmware.
+
+A separate weekly and manually dispatched Android GKI workflow builds pinned
+Android common commits with each branch's x86 GKI baseline for 5.10, 5.15, 6.1,
+6.6, 6.12 and 6.18. Only VM transport and test-network facilities are added.
+This covers Android patchsets, GKI configuration and verifier behaviour; it
+does not replace ARM64 Android devices with vendor modules, SELinux and OEM
+backports. Push CI uses the upstream matrix so ordinary changes do not rebuild
+both kernel families.
 
 ## Standard Linux and OpenWrt
 

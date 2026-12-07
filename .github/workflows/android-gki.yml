@@ -1,0 +1,91 @@
+name: Android GKI compatibility
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 18 * * 6'
+
+concurrency:
+  group: android-gki-compatibility
+  cancel-in-progress: true
+
+jobs:
+  kernel:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - android: android12
+            kernel: '5.10'
+            commit: 8a41a3175149d7aa04c410d41dc4902dcbdd1357
+          - android: android14
+            kernel: '5.15'
+            commit: 31ad3057811b3f1d6a885e4817293f92ff403fc0
+          - android: android14
+            kernel: '6.1'
+            commit: 0c1f1f5962a81ce4cb1f0801400edba4592b1512
+          - android: android15
+            kernel: '6.6'
+            commit: 79b0613b1469034890f89c55eca1f22691874e5b
+          - android: android16
+            kernel: '6.12'
+            commit: fdd8df22a4c485d57c14f4b920373d42165c864e
+          - android: android17
+            kernel: '6.18'
+            commit: 04b584496c298e636f429dbcda94f4d338a61e2c
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: 1.26.11
+      - name: Install guest and kernel build tools
+        run: |
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get --no-install-recommends install -y \
+            qemu-system-x86 qemu-guest-agent ovmf build-essential flex bison libssl-dev libelf-dev \
+            bc iptables iproute2 dwarves lz4
+      - name: Cache pinned GKI kernel
+        id: kernel-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/test-kernel/bzImage
+            ${{ runner.temp }}/test-kernel/kernel.config
+          key: ebpf-gki-${{ matrix.android }}-${{ matrix.kernel }}-${{ matrix.commit }}-${{ hashFiles('.github/scripts/build-test-gki.sh') }}
+      - name: Build pinned GKI kernel
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        run: bash .github/scripts/build-test-gki.sh ${{ matrix.commit }} "${{ runner.temp }}/test-kernel"
+      - name: Save compiled GKI kernel
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/test-kernel/bzImage
+            ${{ runner.temp }}/test-kernel/kernel.config
+          key: ${{ steps.kernel-cache.outputs.cache-primary-key }}
+      - name: Install pinned VM runner
+        run: cargo install vmtest --version 0.18.0 --locked
+      - name: Build integration binaries
+        run: |
+          mkdir -p .kernel-tests/bin
+          ln -s "$(command -v iptables-legacy)" .kernel-tests/bin/iptables
+          CGO_ENABLED=0 go test -c -tags with_ebpf,ebpf_integration -o .kernel-tests/core.test ./internal/core
+          CGO_ENABLED=0 go test -c -tags with_ebpf,ebpf_integration -o .kernel-tests/runtime.test ./runtime
+      - name: Test selected paths in GKI guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo "$HOME/.cargo/bin/vmtest" -k "${{ runner.temp }}/test-kernel/bzImage" \
+            'SING_EBPF_GKI_PROFILE=${{ matrix.kernel }} bash .github/scripts/run-kernel-tests.sh' \
+            2>&1 | tee kernel-test.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gki-${{ matrix.android }}-${{ matrix.kernel }}
+          path: |
+            kernel-test.log
+            ${{ runner.temp }}/test-kernel/kernel.config
+          retention-days: 14
+
