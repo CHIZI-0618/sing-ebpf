@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	E "github.com/sagernet/sing/common/exceptions"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -91,6 +93,19 @@ func TestParseInetDiagMessagesReportsErrors(t *testing.T) {
 	binary.NativeEndian.PutUint32(buffer[0:4], uint32(len(buffer)+4))
 	if _, err := parseInetDiagMessages(buffer, 1, map[uint64]struct{}{}); !errors.Is(err, unix.EBADMSG) {
 		t.Fatalf("overlong netlink message err=%v", err)
+	}
+}
+
+func TestUDPSocketDiagUnavailable(t *testing.T) {
+	for _, err := range []error{E.Cause(unix.ENOENT, "dump UDP sockets"), E.Cause(unix.EPROTONOSUPPORT, "open socket diagnostics")} {
+		if !udpSocketDiagUnavailable(err) {
+			t.Fatalf("%v was not classified as unavailable", err)
+		}
+	}
+	for _, err := range []error{nil, E.Cause(unix.EPERM, "open socket diagnostics"), unix.EBADMSG} {
+		if udpSocketDiagUnavailable(err) {
+			t.Fatalf("%v was classified as unavailable", err)
+		}
 	}
 }
 

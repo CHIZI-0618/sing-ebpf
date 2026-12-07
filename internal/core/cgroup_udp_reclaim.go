@@ -14,6 +14,7 @@ import (
 const (
 	UDPSocketReclaimNotRequired      = "not_required"
 	UDPSocketReclaimForeignNamespace = "foreign_network_namespace"
+	UDPSocketReclaimDiagUnavailable  = "socket_diag_unavailable"
 )
 
 type UDPSocketReclaimResult struct {

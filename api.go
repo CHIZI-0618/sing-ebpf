@@ -88,6 +88,7 @@ const (
 const (
 	UDPSocketReclaimNotRequired      = core.UDPSocketReclaimNotRequired
 	UDPSocketReclaimForeignNamespace = core.UDPSocketReclaimForeignNamespace
+	UDPSocketReclaimDiagUnavailable  = core.UDPSocketReclaimDiagUnavailable
 )
 
 const (

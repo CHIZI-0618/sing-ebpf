@@ -35,8 +35,20 @@ func closedTestUDPSocketCookie(t *testing.T) uint64 {
 	return cookie
 }
 
+func requireUDPSocketDiag(t *testing.T) {
+	t.Helper()
+	err := dumpLiveUDPSocketCookies(make(map[uint64]struct{}))
+	if udpSocketDiagUnavailable(err) {
+		t.Skipf("UDP socket diagnostics are unavailable: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDumpLiveUDPSocketCookiesIntegration(t *testing.T) {
 	requireEBPFIntegration(t, "dump live UDP socket cookies")
+	requireUDPSocketDiag(t)
 	ipv4, ipv4Cookie := openTestUDPSocket(t, "udp4", "127.0.0.1:0")
 	defer ipv4.Close()
 	ipv6, ipv6Cookie := openTestUDPSocket(t, "udp6", "[::1]:0")
@@ -173,6 +185,7 @@ func assertTestMapEntry[K any](t *testing.T, m *CiliumEBPF.Map, key K, present b
 
 func TestReclaimReleasedUDPSocketsIntegration(t *testing.T) {
 	requireEBPFIntegration(t, "reclaim UDP state of released sockets")
+	requireUDPSocketDiag(t)
 	maps := newUDPReclaimTestBackend(t, false)
 	liveConn, liveCookie := openTestUDPSocket(t, "udp4", "127.0.0.1:0")
 	defer liveConn.Close()

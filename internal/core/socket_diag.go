@@ -38,7 +38,15 @@ func collectLiveUDPSocketCookies(live map[uint64]struct{}) (string, error) {
 		return UDPSocketReclaimForeignNamespace, nil
 	}
 	clear(live)
-	return "", dumpLiveUDPSocketCookies(live)
+	err = dumpLiveUDPSocketCookies(live)
+	if udpSocketDiagUnavailable(err) {
+		return UDPSocketReclaimDiagUnavailable, nil
+	}
+	return "", err
+}
+
+func udpSocketDiagUnavailable(err error) bool {
+	return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EPROTONOSUPPORT)
 }
 
 func foreignNetworkNamespaceInUse(procRoot string, reference unix.Stat_t) (bool, error) {

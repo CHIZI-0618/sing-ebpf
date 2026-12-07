@@ -38,7 +38,9 @@ retained. Reclaimed original destinations enter the recovery map, as socket
 release would. The socket dump covers only the backend's network namespace: a
 pass is skipped and reported as `foreign_network_namespace` while any process
 uses another one. Namespaces referenced only by a file descriptor or bind mount
-are not detected. Connected peer state uses non-cloned socket
+are not detected. A kernel without UDP socket diagnostics
+(`CONFIG_INET_UDP_DIAG`) reports `socket_diag_unavailable` and keeps the plain
+LRU behaviour. Connected peer state uses non-cloned socket
 storage when the map type and helper are available, independently of release
 support, because the kernel frees it with the socket. Otherwise it uses
 cookie-keyed peer maps. Coarse-time objects retain a precise-time fallback.

@@ -23,7 +23,9 @@ recommended for packet-path performance. Enable IPv6 facilities for every
 scope that requests IPv6.
 
 SOCKMAP, SK_LOOKUP, SK_STORAGE, TCX, coarse time and batch commands are optional
-and have independently selected fallbacks. Objects contain neither BTF nor
+and have independently selected fallbacks. `CONFIG_INET_UDP_DIAG` is optional;
+without the cgroup socket-release hook it lets maintenance reclaim UDP state of
+released sockets before LRU eviction. Objects contain neither BTF nor
 CO-RE sections. BTF may still supply positive evidence for the kernel safety
 exception below; it is not a general loading prerequisite.
 
