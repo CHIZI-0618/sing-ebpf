@@ -12,6 +12,11 @@ type cgroupRecoveryStore struct {
 	scratch    mapScanScratch[listenerLookupKey, originalDestinationValue]
 	candidates []udpRecoveryEntry
 	removed    uint32
+
+	redirectScratch   mapScanScratch[listenerLookupKey, originalDestinationValue]
+	tokenScratch      mapScanScratch[uint64, listenerLookupKey]
+	reclaimCandidates []udpReclaimCandidate
+	liveSockets       map[uint64]struct{}
 }
 
 func (s *cgroupRecoveryStore) reset() {
@@ -21,4 +26,8 @@ func (s *cgroupRecoveryStore) reset() {
 	s.scratch = mapScanScratch[listenerLookupKey, originalDestinationValue]{}
 	s.candidates = nil
 	s.removed = 0
+	s.redirectScratch = mapScanScratch[listenerLookupKey, originalDestinationValue]{}
+	s.tokenScratch = mapScanScratch[uint64, listenerLookupKey]{}
+	s.reclaimCandidates = nil
+	s.liveSockets = nil
 }
