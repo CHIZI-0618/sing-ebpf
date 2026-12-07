@@ -156,6 +156,10 @@ objects unless the compatibility matrix proves their supported argument and
 context rules. If state grows, capture the failed verifier log and identify the
 branch/subprogram responsible before introducing a modern-only variant.
 
+Evaluations of socket marks, BPF timers and conntrack kfuncs are recorded in
+[optional kernel paths](docs/design/optional-kernel-paths.md). They are not
+default capabilities or substitutes for the compatibility maintenance worker.
+
 Kernel release numbers are not positive capability evidence. Vendor kernels
 backport and disable facilities independently. A new optional path needs:
 
