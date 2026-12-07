@@ -58,6 +58,10 @@ it is not a measurement of close CPU cost. Burst measurements did not establish
 a net performance benefit. `UDPRecoverySchedule.EnableDestroyNotifications`
 therefore defaults to false, and sing-box does not enable it. This is a library
 experiment, not a user configuration option or a new kernel requirement.
+The reader also owns a 64 KiB userspace receive buffer, a bounded cookie queue
+and a socket receive buffer requested at 256 KiB (Linux normally doubles the
+reported accounting value, subject to host limits). These costs must be
+included in a memory comparison, not only Go allocation counts.
 
 When explicitly enabled, a verified reader selects `sock_diag_destroy` and a
 30-second reconciliation watchdog by default. Probe failure retains

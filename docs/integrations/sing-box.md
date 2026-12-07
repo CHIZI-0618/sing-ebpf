@@ -102,6 +102,14 @@ overflows, reader failures and sweep outcomes independently.
 an unavailable counter; diagnostics reuse that cached sample without reading
 the map again.
 
+Schema 40 adds cgroup reclaim backend and reconciliation interval, cumulative
+process namespace checks, socket dump attempts, collected cookies and elapsed
+namespace/dump time. These are cached maintenance counters, not disk I/O or
+packet latency measurements. Netlink destroy loss incidents, queue overflows
+and reader failures remain separate from release-ring losses. A fallback reason
+is selection history, not a current failure. sing-box leaves the experimental
+destroy observer disabled; see the [measurement report](../design/udp-reclaim-measurements.md).
+
 UDP NAT admission is byte-based: each session is limited to 208 KiB and the
 service as a whole to 32 MiB. Diagnostics expose current and maximum queued
 bytes; the legacy packet-depth fields remain for wire compatibility and are not
