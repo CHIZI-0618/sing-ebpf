@@ -90,8 +90,8 @@ type cgroupRuntime struct {
 	udp_release_fallback_reason string
 	socket_release_supported    bool
 	// sk_storage binds peer restoration to the kernel socket lifetime. It is
-	// selected only when the optional map type and socket-release hook both
-	// exist; older Android/vendor kernels retain the cookie-map fallback.
+	// selected whenever the optional map type and helper exist, independently
+	// of the socket-release hook; other kernels retain the cookie-map fallback.
 	sk_storage bool
 	// getpeername_supported reports Linux 5.8+ getpeername hooks. They are
 	// optional: without them a redirected socket reports its listener token
@@ -241,7 +241,7 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 		}
 	}
 	socketReleaseSupported := false
-	skStorage := false
+	skStorage := cgroupSocketStorageSupported()
 	coarseTimeSupported := false
 	if config.EnableUDP {
 		coarseTimeSupported = features.HaveProgramHelper(CiliumEBPF.CGroupSockAddr, asm.FnKtimeGetCoarseNs) == nil
@@ -250,11 +250,6 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 			closeCgroup()
 			return nil, eBPFOperationError("probe socket release attachment", err)
 		}
-	}
-	if socketReleaseSupported &&
-		features.HaveMapType(CiliumEBPF.SkStorage) == nil &&
-		features.HaveProgramHelper(CiliumEBPF.CGroupSockAddr, asm.FnSkStorageGet) == nil {
-		skStorage = true
 	}
 	runtimeState := &cgroupRuntime{
 		selections: BackendSelections{
@@ -340,4 +335,9 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 		return nil, err
 	}
 	return backend, nil
+}
+
+func cgroupSocketStorageSupported() bool {
+	return features.HaveMapType(CiliumEBPF.SkStorage) == nil &&
+		features.HaveProgramHelper(CiliumEBPF.CGroupSockAddr, asm.FnSkStorageGet) == nil
 }

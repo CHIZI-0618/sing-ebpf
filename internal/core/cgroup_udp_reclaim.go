@@ -1,0 +1,161 @@
+//go:build with_ebpf && (linux || android)
+
+package core
+
+import (
+	"errors"
+	"unsafe"
+
+	E "github.com/sagernet/sing/common/exceptions"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	UDPSocketReclaimNotRequired      = "not_required"
+	UDPSocketReclaimForeignNamespace = "foreign_network_namespace"
+	UDPSocketReclaimDiagUnavailable  = "socket_diag_unavailable"
+)
+
+type UDPSocketReclaimResult struct {
+	Scanned   uint32
+	Reclaimed uint32
+	Complete  bool
+	Skipped   string
+}
+
+type udpReclaimCandidate struct {
+	key    listenerLookupKey
+	cookie uint64
+}
+
+func (b *CgroupBackend) ReclaimReleasedUDPSockets(budget uint32) (UDPSocketReclaimResult, error) {
+	return b.reclaimReleasedUDPSockets(budget, collectLiveUDPSocketCookies)
+}
+
+func (b *CgroupBackend) reclaimReleasedUDPSockets(
+	budget uint32,
+	collect func(map[uint64]struct{}) (string, error),
+) (UDPSocketReclaimResult, error) {
+	if b == nil {
+		return UDPSocketReclaimResult{}, errBackendClosed
+	}
+	if budget == 0 {
+		return UDPSocketReclaimResult{}, unix.EINVAL
+	}
+	b.recovery.access.Lock()
+	defer b.recovery.access.Unlock()
+	b.access.RLock()
+	defer b.access.RUnlock()
+	if b.runtime == nil {
+		return UDPSocketReclaimResult{}, errBackendClosed
+	}
+	if cgroupUDPCleanupModeLocked(b.runtime) != cgroupUDPCleanupLRUFallback {
+		return UDPSocketReclaimResult{Complete: true, Skipped: UDPSocketReclaimNotRequired}, nil
+	}
+	redirectMap := b.runtime.maps["cgroup_udp_redirect"]
+	tokenMap := b.runtime.maps["cgroup_udp_token"]
+	if redirectMap == nil || tokenMap == nil {
+		return UDPSocketReclaimResult{}, errBackendClosed
+	}
+	store := &b.recovery
+	store.reclaimCandidates = store.reclaimCandidates[:0]
+	capacity := b.mapCapacity.UDPRedirect
+	redirectScan, err := store.redirectScratch.scan(redirectMap, capacity, budget,
+		func(key listenerLookupKey, value originalDestinationValue) {
+			if value.SocketCookie != 0 {
+				store.reclaimCandidates = append(store.reclaimCandidates, udpReclaimCandidate{key: key, cookie: value.SocketCookie})
+			}
+		})
+	if err != nil {
+		return UDPSocketReclaimResult{}, E.Cause(err, "scan UDP redirect state")
+	}
+	tokenScan, err := store.tokenScratch.scan(tokenMap, capacity, budget,
+		func(cookie uint64, key listenerLookupKey) {
+			if cookie != 0 {
+				store.reclaimCandidates = append(store.reclaimCandidates, udpReclaimCandidate{key: key, cookie: cookie})
+			}
+		})
+	if err != nil {
+		return UDPSocketReclaimResult{}, E.Cause(err, "scan UDP token state")
+	}
+	result := UDPSocketReclaimResult{
+		Scanned:  redirectScan.Scanned + tokenScan.Scanned,
+		Complete: redirectScan.Complete && tokenScan.Complete,
+	}
+	if len(store.reclaimCandidates) == 0 {
+		return result, nil
+	}
+	if store.liveSockets == nil {
+		store.liveSockets = make(map[uint64]struct{})
+	}
+	skipped, err := collect(store.liveSockets)
+	if err != nil {
+		return result, E.Cause(err, "collect live UDP sockets")
+	}
+	if skipped != "" {
+		result.Skipped = skipped
+		result.Complete = true
+		return result, nil
+	}
+	for _, candidate := range store.reclaimCandidates {
+		if _, live := store.liveSockets[candidate.cookie]; live {
+			continue
+		}
+		reclaimed, err := b.reclaimReleasedUDPSocketLocked(candidate.key, candidate.cookie)
+		if err != nil {
+			return result, err
+		}
+		if reclaimed {
+			result.Reclaimed++
+		}
+	}
+	return result, nil
+}
+
+func (b *CgroupBackend) reclaimReleasedUDPSocketLocked(key listenerLookupKey, cookie uint64) (bool, error) {
+	reclaimed := false
+	var token listenerLookupKey
+	err := lookupMap(b.runtime.udp_token_map_fd, unsafe.Pointer(&cookie), unsafe.Pointer(&token))
+	if err == nil && token == key {
+		if err = deleteMap(b.runtime.udp_token_map_fd, unsafe.Pointer(&cookie)); err != nil && !errors.Is(err, unix.ENOENT) {
+			return reclaimed, E.Cause(err, "delete released UDP token")
+		}
+		reclaimed = true
+	} else if err != nil && !errors.Is(err, unix.ENOENT) {
+		return reclaimed, E.Cause(err, "lookup released UDP token")
+	}
+	var reverse udpTokenReverseValue
+	err = lookupMap(b.runtime.udp_token_reverse_map_fd, unsafe.Pointer(&key), unsafe.Pointer(&reverse))
+	if err == nil && reverse.SocketCookie == cookie {
+		if err = deleteMap(b.runtime.udp_token_reverse_map_fd, unsafe.Pointer(&key)); err != nil && !errors.Is(err, unix.ENOENT) {
+			return reclaimed, E.Cause(err, "delete released UDP token owner")
+		}
+		reclaimed = true
+	} else if err != nil && !errors.Is(err, unix.ENOENT) {
+		return reclaimed, E.Cause(err, "lookup released UDP token owner")
+	}
+	var original originalDestinationValue
+	err = lookupMap(b.udpRedirectMapFD, unsafe.Pointer(&key), unsafe.Pointer(&original))
+	if errors.Is(err, unix.ENOENT) || (err == nil && original.SocketCookie != cookie) {
+		return reclaimed, nil
+	}
+	if err != nil {
+		return reclaimed, E.Cause(err, "lookup released UDP redirect")
+	}
+	recovery := original
+	recovery.CreatedAtNS = monotonicNowNS()
+	if err = updateMap(b.udpRecoveryMapFD, unsafe.Pointer(&key), unsafe.Pointer(&recovery)); err != nil {
+		return reclaimed, E.Cause(err, "retain recoverable UDP original destination")
+	}
+	if b.udpFlowMapFD >= 0 {
+		flowKey := makeUDPFlowKey(original)
+		if err = deleteMap(b.udpFlowMapFD, unsafe.Pointer(&flowKey)); err != nil && !errors.Is(err, unix.ENOENT) {
+			return reclaimed, E.Cause(err, "delete released UDP flow cache")
+		}
+	}
+	if err = deleteMap(b.udpRedirectMapFD, unsafe.Pointer(&key)); err != nil && !errors.Is(err, unix.ENOENT) {
+		return reclaimed, E.Cause(err, "delete released UDP redirect")
+	}
+	return true, nil
+}

@@ -149,17 +149,20 @@ func TestTCObjectSelectionMatrixIntegration(t *testing.T) {
 func TestCgroupObjectSelectionMatrixIntegration(t *testing.T) {
 	requireEBPFIntegration(t, "load every selected cgroup object path")
 	tests := []struct {
-		name                    string
-		direct, coarse, storage bool
+		name                             string
+		direct, coarse, storage, release bool
 	}{
-		{"base", false, false, false},
-		{"coarse", false, true, false},
-		{"direct", true, false, false},
-		{"direct_coarse", true, true, false},
-		{"storage", false, false, true},
-		{"storage_coarse", false, true, true},
-		{"direct_storage", true, false, true},
-		{"direct_storage_coarse", true, true, true},
+		{"base", false, false, false, false},
+		{"coarse", false, true, false, false},
+		{"direct", true, false, false, false},
+		{"direct_coarse", true, true, false, false},
+		{"release", false, false, false, true},
+		{"storage", false, false, true, true},
+		{"storage_coarse", false, true, true, true},
+		{"direct_storage", true, false, true, true},
+		{"direct_storage_coarse", true, true, true, true},
+		{"storage_lru", false, false, true, false},
+		{"direct_storage_coarse_lru", true, true, true, false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -185,7 +188,7 @@ func TestCgroupObjectSelectionMatrixIntegration(t *testing.T) {
 				maps: make(map[string]*CiliumEBPF.Map), programs: make([]*CiliumEBPF.Program, cgroupProgramCount),
 				enable_tcp: true, enable_udp: true, direct_tgid: test.direct,
 				coarse_time_supported: test.coarse, sk_storage: test.storage,
-				socket_release_supported: test.storage,
+				socket_release_supported: test.release,
 			}
 			backend := &CgroupBackend{
 				runtime: runtimeState, redirectIPv4: netip.MustParsePrefix("127.0.0.0/8"),
@@ -208,6 +211,17 @@ func TestCgroupObjectSelectionMatrixIntegration(t *testing.T) {
 			}
 			if runtimeState.direct_tgid != test.direct || runtimeState.coarse_time_supported != test.coarse || runtimeState.sk_storage != test.storage {
 				t.Fatalf("selected cgroup object drifted: direct=%v coarse=%v storage=%v", runtimeState.direct_tgid, runtimeState.coarse_time_supported, runtimeState.sk_storage)
+			}
+			if (runtimeState.programs[cgroupProgramSocketRelease] != nil) != test.release {
+				t.Fatalf("socket-release program loaded=%v, want %v", runtimeState.programs[cgroupProgramSocketRelease] != nil, test.release)
+			}
+			for _, name := range []string{"cgroup_udp_peer", "cgroup_tcp_peer"} {
+				if (runtimeState.maps[name] != nil) == test.storage {
+					t.Fatalf("cookie peer map %s present=%v with storage=%v", name, runtimeState.maps[name] != nil, test.storage)
+				}
+			}
+			if (runtimeState.maps["cgroup_socket_peer_storage"] != nil) != test.storage {
+				t.Fatalf("socket peer storage present=%v, want %v", runtimeState.maps["cgroup_socket_peer_storage"] != nil, test.storage)
 			}
 		})
 	}

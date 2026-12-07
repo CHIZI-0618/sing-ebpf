@@ -115,6 +115,9 @@ Keep loss sources separate:
 - Deadline overflow: the bounded pending-release backlog was full.
 - Reader failure: the event reader stopped or failed.
 - Scan outcome: complete, partial or failed recovery work.
+- Released-socket reclaim: in the LRU cleanup variant, scans that reconciled
+  UDP state against live sockets, entries reclaimed, skipped passes with the
+  last skip reason, and failures.
 
 `KernelEventDropsKnown` is false before a successful watchdog sample and after
 a failed read. A cached number without that flag is not a current measurement.

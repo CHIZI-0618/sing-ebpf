@@ -22,6 +22,10 @@ type UDPRecoveryBackend interface {
 	IsClosed() bool
 }
 
+type udpReleasedSocketReclaimer interface {
+	ReclaimReleasedUDPSockets(budget uint32) (core.UDPSocketReclaimResult, error)
+}
+
 // UDPRecoverySchedule configures bounded recovery work. Zero values select
 // conservative defaults suitable for Android and ordinary Linux hosts.
 type UDPRecoverySchedule struct {
@@ -65,30 +69,44 @@ type UDPRecoveryScheduler struct {
 	sweeps            atomic.Uint64
 	partialSweeps     atomic.Uint64
 	sweepFailures     atomic.Uint64
+	reclaimScans      atomic.Uint64
+	reclaimedSockets  atomic.Uint64
+	reclaimSkips      atomic.Uint64
+	reclaimSkipReason atomic.Value
+	reclaimFailures   atomic.Uint64
 }
 
 // UDPRecoveryDiagnostics separates kernel notification loss from bounded
 // userspace buffers. Reading it performs no map access or recovery work.
 type UDPRecoveryDiagnostics struct {
-	KernelEventDropsKnown   bool   `json:"kernel_event_drops_known"`
-	KernelEventDrops        uint64 `json:"kernel_event_drops"`
-	UserspaceQueueOverflows uint64 `json:"userspace_queue_overflows"`
-	DeadlineOverflows       uint64 `json:"deadline_overflows"`
-	ReaderFailures          uint64 `json:"reader_failures"`
-	Sweeps                  uint64 `json:"sweeps"`
-	PartialSweeps           uint64 `json:"partial_sweeps"`
-	SweepFailures           uint64 `json:"sweep_failures"`
+	KernelEventDropsKnown      bool   `json:"kernel_event_drops_known"`
+	KernelEventDrops           uint64 `json:"kernel_event_drops"`
+	UserspaceQueueOverflows    uint64 `json:"userspace_queue_overflows"`
+	DeadlineOverflows          uint64 `json:"deadline_overflows"`
+	ReaderFailures             uint64 `json:"reader_failures"`
+	Sweeps                     uint64 `json:"sweeps"`
+	PartialSweeps              uint64 `json:"partial_sweeps"`
+	SweepFailures              uint64 `json:"sweep_failures"`
+	ReleasedSocketScans        uint64 `json:"released_socket_scans"`
+	ReleasedSocketsReclaimed   uint64 `json:"released_sockets_reclaimed"`
+	ReleasedSocketScanSkips    uint64 `json:"released_socket_scan_skips"`
+	ReleasedSocketSkipReason   string `json:"released_socket_skip_reason,omitempty"`
+	ReleasedSocketScanFailures uint64 `json:"released_socket_scan_failures"`
 }
 
 func (s *UDPRecoveryScheduler) Diagnostics() UDPRecoveryDiagnostics {
 	if s == nil {
 		return UDPRecoveryDiagnostics{}
 	}
+	skipReason, _ := s.reclaimSkipReason.Load().(string)
 	return UDPRecoveryDiagnostics{
 		KernelEventDropsKnown: s.kernelDropsKnown.Load(),
 		KernelEventDrops:      s.kernelDrops.Load(), UserspaceQueueOverflows: s.queueOverflows.Load(),
 		DeadlineOverflows: s.deadlineOverflows.Load(), ReaderFailures: s.readerFailures.Load(),
 		Sweeps: s.sweeps.Load(), PartialSweeps: s.partialSweeps.Load(), SweepFailures: s.sweepFailures.Load(),
+		ReleasedSocketScans: s.reclaimScans.Load(), ReleasedSocketsReclaimed: s.reclaimedSockets.Load(),
+		ReleasedSocketScanSkips: s.reclaimSkips.Load(), ReleasedSocketSkipReason: skipReason,
+		ReleasedSocketScanFailures: s.reclaimFailures.Load(),
 	}
 }
 
@@ -99,6 +117,22 @@ func (s *UDPRecoveryScheduler) sweep() (core.UDPRecoverySweepResult, error) {
 		s.sweepFailures.Add(1)
 	} else if !result.Complete {
 		s.partialSweeps.Add(1)
+	}
+	return result, err
+}
+
+func (s *UDPRecoveryScheduler) reclaim(backend udpReleasedSocketReclaimer) (core.UDPSocketReclaimResult, error) {
+	result, err := backend.ReclaimReleasedUDPSockets(s.config.SweepBudget)
+	switch {
+	case err != nil:
+		s.reclaimFailures.Add(1)
+	case result.Skipped == core.UDPSocketReclaimNotRequired:
+	case result.Skipped != "":
+		s.reclaimSkips.Add(1)
+		s.reclaimSkipReason.Store(result.Skipped)
+	default:
+		s.reclaimScans.Add(1)
+		s.reclaimedSockets.Add(uint64(result.Reclaimed))
 	}
 	return result, err
 }
@@ -328,7 +362,16 @@ func (s *UDPRecoveryScheduler) runFallback(ctx context.Context) {
 		if err != nil && !s.backend.IsClosed() {
 			s.debug("sweep stale UDP recovery entries", err)
 		}
-		job.Finish(time.Now(), result.Complete, false, err)
+		complete := result.Complete
+		if reclaimer, ok := s.backend.(udpReleasedSocketReclaimer); ok && err == nil {
+			reclaim, reclaimErr := s.reclaim(reclaimer)
+			if reclaimErr != nil && !s.backend.IsClosed() {
+				s.debug("reclaim released UDP socket state", reclaimErr)
+			}
+			complete = complete && reclaim.Complete
+			err = reclaimErr
+		}
+		job.Finish(time.Now(), complete, false, err)
 	}
 }
 

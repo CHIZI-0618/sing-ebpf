@@ -306,3 +306,81 @@ func TestUDPRecoverySchedulerConcurrentStopJoinsWorker(t *testing.T) {
 		t.Fatal("scheduler started after being stopped")
 	}
 }
+
+type testUDPReclaimBackend struct {
+	*testUDPRecoveryBackend
+	reclaims chan uint32
+	access   sync.Mutex
+	results  []core.UDPSocketReclaimResult
+}
+
+func (b *testUDPReclaimBackend) ReclaimReleasedUDPSockets(budget uint32) (core.UDPSocketReclaimResult, error) {
+	select {
+	case b.reclaims <- budget:
+	default:
+	}
+	b.access.Lock()
+	defer b.access.Unlock()
+	if len(b.results) == 0 {
+		return core.UDPSocketReclaimResult{Complete: true}, nil
+	}
+	result := b.results[0]
+	b.results = b.results[1:]
+	return result, nil
+}
+
+func TestUDPRecoverySchedulerFallbackReclaimsReleasedSockets(t *testing.T) {
+	backend := &testUDPReclaimBackend{
+		testUDPRecoveryBackend: newTestUDPRecoveryBackend(),
+		reclaims:               make(chan uint32, 16),
+		results: []core.UDPSocketReclaimResult{
+			{Reclaimed: 3},
+			{Reclaimed: 2, Complete: true},
+			{Complete: true, Skipped: core.UDPSocketReclaimForeignNamespace},
+			{Complete: true, Skipped: core.UDPSocketReclaimNotRequired},
+		},
+	}
+	config := testUDPRecoverySchedule()
+	scheduler := NewUDPRecoveryScheduler(backend, config, UDPRecoveryHooks{})
+	scheduler.Start(t.Context(), false)
+	defer scheduler.Stop()
+	for range 4 {
+		select {
+		case budget := <-backend.reclaims:
+			if budget != config.SweepBudget {
+				t.Fatalf("reclaim budget = %d, want %d", budget, config.SweepBudget)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for released socket reclaim")
+		}
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		diagnostics := scheduler.Diagnostics()
+		if diagnostics.ReleasedSocketScans == 2 && diagnostics.ReleasedSocketsReclaimed == 5 &&
+			diagnostics.ReleasedSocketScanSkips == 1 &&
+			diagnostics.ReleasedSocketSkipReason == core.UDPSocketReclaimForeignNamespace &&
+			diagnostics.ReleasedSocketScanFailures == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("released socket diagnostics = %+v", diagnostics)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestUDPRecoverySchedulerEventDrivenDoesNotReclaim(t *testing.T) {
+	backend := &testUDPReclaimBackend{testUDPRecoveryBackend: newTestUDPRecoveryBackend(), reclaims: make(chan uint32, 16)}
+	scheduler := NewUDPRecoveryScheduler(backend, testUDPRecoverySchedule(), UDPRecoveryHooks{})
+	scheduler.Start(t.Context(), true)
+	defer scheduler.Stop()
+	scheduler.RequestSweep()
+	waitUDPRecoverySignal(t, backend.sweeps)
+	waitUDPRecoverySignal(t, backend.sweeps)
+	select {
+	case <-backend.reclaims:
+		t.Fatal("event-driven recovery reclaimed released sockets")
+	default:
+	}
+}
