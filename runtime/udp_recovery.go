@@ -36,6 +36,13 @@ type UDPRecoverySchedule struct {
 	FallbackInterval time.Duration
 	WatchdogInterval time.Duration
 	PressureInterval time.Duration
+	// EnableDestroyNotifications enables an experimental namespace-wide UDP
+	// observer only for the compatibility reclaim path. It is off by default:
+	// notification cost applies to other applications' UDP sockets as well.
+	EnableDestroyNotifications bool
+	// DestroyWatchdogInterval is the reconciliation interval after the actual
+	// notification path is verified. Reader failure restores FallbackInterval.
+	DestroyWatchdogInterval time.Duration
 }
 
 // UDPRecoveryHooks report scheduler outcomes without coupling the runtime to
@@ -79,6 +86,19 @@ type UDPRecoveryScheduler struct {
 	reclaimFailures   atomic.Uint64
 	reclaimPressure   atomic.Bool
 	pressureEntries   atomic.Uint64
+	namespaceChecks   atomic.Uint64
+	livenessDumps     atomic.Uint64
+	livenessCookies   atomic.Uint64
+	namespaceTimeNS   atomic.Uint64
+	dumpTimeNS        atomic.Uint64
+	reclaimBackend    atomic.Value
+	destroyFallback   atomic.Value
+	watchdogNS        atomic.Int64
+	destroyEvents     atomic.Uint64
+	destroyReclaimed  atomic.Uint64
+	destroyLosses     atomic.Uint64
+	destroyOverflows  atomic.Uint64
+	destroyFailures   atomic.Uint64
 	pressureRounds    uint32
 	traversalStarted  time.Time
 	traversalReclaims uint64
@@ -104,6 +124,19 @@ type UDPRecoveryDiagnostics struct {
 	ReleasedSocketScanFailures   uint64 `json:"released_socket_scan_failures"`
 	ReleasedSocketPressure       bool   `json:"released_socket_pressure"`
 	ReleasedSocketPressures      uint64 `json:"released_socket_pressures"`
+	LivenessNamespaceChecks      uint64 `json:"liveness_namespace_checks"`
+	LivenessDumps                uint64 `json:"liveness_dumps"`
+	LivenessCookies              uint64 `json:"liveness_cookies"`
+	LivenessNamespaceTimeNS      uint64 `json:"liveness_namespace_time_ns"`
+	LivenessDumpTimeNS           uint64 `json:"liveness_dump_time_ns"`
+	ReclaimBackend               string `json:"reclaim_backend,omitempty"`
+	DestroyFallbackReason        string `json:"destroy_fallback_reason,omitempty"`
+	ReconcileIntervalNS          int64  `json:"reconcile_interval_ns"`
+	DestroyEvents                uint64 `json:"destroy_events"`
+	DestroyReclaimed             uint64 `json:"destroy_reclaimed"`
+	DestroyLossIncidents         uint64 `json:"destroy_loss_incidents"`
+	DestroyQueueOverflows        uint64 `json:"destroy_queue_overflows"`
+	DestroyReaderFailures        uint64 `json:"destroy_reader_failures"`
 }
 
 func (s *UDPRecoveryScheduler) Diagnostics() UDPRecoveryDiagnostics {
@@ -111,6 +144,8 @@ func (s *UDPRecoveryScheduler) Diagnostics() UDPRecoveryDiagnostics {
 		return UDPRecoveryDiagnostics{}
 	}
 	skipReason, _ := s.reclaimSkipReason.Load().(string)
+	backend, _ := s.reclaimBackend.Load().(string)
+	fallback, _ := s.destroyFallback.Load().(string)
 	return UDPRecoveryDiagnostics{
 		KernelEventDropsKnown: s.kernelDropsKnown.Load(),
 		KernelEventDrops:      s.kernelDrops.Load(), UserspaceQueueOverflows: s.queueOverflows.Load(),
@@ -122,6 +157,13 @@ func (s *UDPRecoveryScheduler) Diagnostics() UDPRecoveryDiagnostics {
 		ReleasedSocketScanSkips:      s.reclaimSkips.Load(), ReleasedSocketSkipReason: skipReason,
 		ReleasedSocketScanFailures: s.reclaimFailures.Load(),
 		ReleasedSocketPressure:     s.reclaimPressure.Load(), ReleasedSocketPressures: s.pressureEntries.Load(),
+		LivenessNamespaceChecks: s.namespaceChecks.Load(), LivenessDumps: s.livenessDumps.Load(),
+		LivenessCookies: s.livenessCookies.Load(), LivenessNamespaceTimeNS: s.namespaceTimeNS.Load(),
+		LivenessDumpTimeNS: s.dumpTimeNS.Load(),
+		ReclaimBackend:     backend, DestroyFallbackReason: fallback, ReconcileIntervalNS: s.watchdogNS.Load(),
+		DestroyEvents: s.destroyEvents.Load(), DestroyReclaimed: s.destroyReclaimed.Load(),
+		DestroyLossIncidents: s.destroyLosses.Load(), DestroyQueueOverflows: s.destroyOverflows.Load(),
+		DestroyReaderFailures: s.destroyFailures.Load(),
 	}
 }
 
@@ -138,6 +180,13 @@ func (s *UDPRecoveryScheduler) sweep() (core.UDPRecoverySweepResult, error) {
 
 func (s *UDPRecoveryScheduler) reclaim(backend udpReleasedSocketReclaimer) (core.UDPSocketReclaimResult, error) {
 	result, err := backend.ReclaimReleasedUDPSockets(s.config.SweepBudget)
+	// Account partial work even when namespace checks skip a dump or a dump
+	// fails. Diagnostics never initiate procfs inspection or netlink I/O.
+	s.namespaceChecks.Add(uint64(result.Liveness.NamespaceChecks))
+	s.livenessDumps.Add(uint64(result.Liveness.Dumps))
+	s.livenessCookies.Add(uint64(result.Liveness.Cookies))
+	s.namespaceTimeNS.Add(uint64(result.Liveness.NamespaceTime))
+	s.dumpTimeNS.Add(uint64(result.Liveness.DumpTime))
 	s.reclaimScanned.Add(uint64(result.Scanned))
 	switch {
 	case err != nil:
@@ -166,7 +215,11 @@ func (s *UDPRecoveryScheduler) updateReclaimPressure(result core.UDPSocketReclai
 	elapsed := now.Sub(s.traversalStarted)
 	projected := uint64(result.Usage.Entries)
 	if elapsed > 0 {
-		projected += s.traversalReclaims * uint64(s.config.FallbackInterval) / uint64(elapsed)
+		interval := time.Duration(s.watchdogNS.Load())
+		if interval <= 0 {
+			interval = s.config.FallbackInterval
+		}
+		projected += s.traversalReclaims * uint64(interval) / uint64(elapsed)
 	}
 	s.traversalStarted = now
 	s.traversalReclaims = 0
@@ -220,6 +273,9 @@ func NewUDPRecoveryScheduler(backend UDPRecoveryBackend, config UDPRecoverySched
 	if config.PressureInterval <= 0 {
 		config.PressureInterval = defaultUDPRecoveryPressureInterval
 	}
+	if config.DestroyWatchdogInterval <= 0 {
+		config.DestroyWatchdogInterval = 30 * time.Second
+	}
 	return &UDPRecoveryScheduler{backend: backend, config: config, hooks: hooks}
 }
 
@@ -239,6 +295,8 @@ func (s *UDPRecoveryScheduler) Start(parent context.Context, eventDriven bool) b
 	s.cancel = cancel
 	s.done = make(chan struct{})
 	if eventDriven {
+		s.reclaimBackend.Store("cgroup_release")
+		s.watchdogNS.Store(int64(s.config.WatchdogInterval))
 		s.events = make(chan core.UDPReleaseEvent, s.config.QueueSize)
 		s.sweepWake = make(chan struct{}, 1)
 		s.expiryWake = make(chan struct{}, 1)
@@ -248,6 +306,8 @@ func (s *UDPRecoveryScheduler) Start(parent context.Context, eventDriven bool) b
 			s.expiryWake <- struct{}{}
 		}
 	} else {
+		s.reclaimBackend.Store("socket_diag")
+		s.watchdogNS.Store(int64(s.config.FallbackInterval))
 		s.pendingExpiry = false
 	}
 	go s.run(ctx, s.done)
@@ -386,6 +446,7 @@ func (s *UDPRecoveryScheduler) debug(operation string, err error) {
 
 func (s *UDPRecoveryScheduler) run(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
+	defer s.watchdogNS.Store(0)
 	s.access.Lock()
 	events, sweepWake := s.events, s.sweepWake
 	expiryWake, readerError := s.expiryWake, s.readerError
@@ -403,11 +464,40 @@ func (s *UDPRecoveryScheduler) runFallback(ctx context.Context) {
 	defer watchdog.Stop()
 	job := s.maintenanceJob()
 	defer job.Stop()
+	source := s.openDestroySource(ctx)
+	var cookies <-chan uint64
+	var loss <-chan struct{}
+	var failed <-chan error
+	if source != nil {
+		defer source.stop()
+		cookies, loss, failed = source.cookies, source.loss, source.failed
+		watchdog.Reset(s.config.DestroyWatchdogInterval)
+		s.reclaimBackend.Store("sock_diag_destroy")
+		s.watchdogNS.Store(int64(s.config.DestroyWatchdogInterval))
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-watchdog.C:
+		case cookie := <-cookies:
+			s.destroyEvents.Add(1)
+			reclaimed, err := source.backend.ReclaimDestroyedUDPSocket(cookie)
+			if reclaimed {
+				s.destroyReclaimed.Add(1)
+			}
+			if err == nil {
+				continue
+			}
+			s.debug("reclaim destroyed UDP socket", err)
+		case <-loss:
+		case err := <-failed:
+			source.stop()
+			cookies, loss, failed = nil, nil, nil
+			s.destroyFallback.Store(err.Error())
+			s.reclaimBackend.Store("socket_diag")
+			s.watchdogNS.Store(int64(s.config.FallbackInterval))
+			watchdog.Reset(s.config.FallbackInterval)
 		case <-job.Channel():
 			job.Acknowledge()
 		}
