@@ -50,13 +50,24 @@ ones exercise veth where socket assignment is supported. See
 workflow/test runner for exact gates. These jobs do not certify all vendor
 kernels, physical-NIC offloads or OpenWrt firmware.
 
-A separate weekly and manually dispatched Android GKI workflow builds pinned
-Android common commits with each branch's x86 GKI baseline for 5.4, 5.10, 5.15, 6.1,
-6.6, 6.12 and 6.18. Only VM transport and test-network facilities are added.
-This covers Android patchsets, GKI configuration and verifier behaviour; it
-does not replace ARM64 Android devices with vendor modules, SELinux and OEM
-backports. Push CI uses the upstream matrix so ordinary changes do not rebuild
-both kernel families.
+A separate monthly and manually dispatched Android GKI workflow builds pinned
+Android common commits and each branch's x86 GKI baseline: Android 12 / 5.4,
+Android 13 / 5.10, Android 14 / 5.15 and 6.1, Android 15 / 6.6, Android 16 /
+6.12, and Android 17 / 6.18. Only VM transport and test-network facilities are
+added. The 5.4 and 5.10 profiles are build/configuration checks because the
+pinned GKI guests cannot mount the current VM runner's second 9p share; their
+upstream counterparts retain full runtime coverage. Profiles from 5.15 onward
+run the selected eBPF paths in the guest. Kernel BTF is disabled only for the
+6.12 and 6.18 GKI test builds whose Android common per-CPU variables exceed the
+host pahole limit; the upstream matrix separately exercises BTF-backed optional
+paths.
+
+This workflow covers Android common patchsets, GKI configuration and verifier
+behaviour; it does not replace ARM64 Android devices with vendor modules,
+SELinux and OEM backports. Push CI uses the upstream matrix so ordinary changes
+do not rebuild both kernel families. Documentation-only changes skip the push
+and pull-request verification workflows; workflow files, scripts and source
+changes continue to run them.
 
 ## Standard Linux and OpenWrt
 
