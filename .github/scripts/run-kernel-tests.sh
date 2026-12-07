@@ -10,7 +10,7 @@ export PATH="$PWD/.kernel-tests/bin:$PATH"
 
 if [ -n "${SING_EBPF_GKI_PROFILE:-}" ]; then
   case "$SING_EBPF_GKI_PROFILE" in
-    5.10) export SING_EBPF_TEST_TCP_CONSUME=lookup_only ;;
+    5.4|5.10) export SING_EBPF_TEST_TCP_CONSUME=lookup_only ;;
     5.15|6.1|6.6|6.12|6.18) export SING_EBPF_TEST_TCP_CONSUME=lookup_and_delete ;;
     *) echo "unsupported GKI profile: $SING_EBPF_GKI_PROFILE" >&2; exit 1 ;;
   esac

@@ -51,7 +51,7 @@ workflow/test runner for exact gates. These jobs do not certify all vendor
 kernels, physical-NIC offloads or OpenWrt firmware.
 
 A separate weekly and manually dispatched Android GKI workflow builds pinned
-Android common commits with each branch's x86 GKI baseline for 5.10, 5.15, 6.1,
+Android common commits with each branch's x86 GKI baseline for 5.4, 5.10, 5.15, 6.1,
 6.6, 6.12 and 6.18. Only VM transport and test-network facilities are added.
 This covers Android patchsets, GKI configuration and verifier behaviour; it
 does not replace ARM64 Android devices with vendor modules, SELinux and OEM

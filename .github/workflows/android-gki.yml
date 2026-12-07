@@ -17,6 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - android: android11
+            kernel: '5.4'
+            commit: 91d385eb2a413918a037a93089f8e29910fdf707
           - android: android12
             kernel: '5.10'
             commit: 8a41a3175149d7aa04c410d41dc4902dcbdd1357
