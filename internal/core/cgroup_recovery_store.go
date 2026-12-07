@@ -13,12 +13,14 @@ type cgroupRecoveryStore struct {
 	candidates []udpRecoveryEntry
 	removed    uint32
 
-	redirectScratch   mapScanScratch[listenerLookupKey, originalDestinationValue]
-	tokenScratch      mapScanScratch[uint64, listenerLookupKey]
-	reclaimCandidates []udpReclaimCandidate
-	liveSockets       map[uint64]struct{}
-	redirectReclaimed uint32
-	tokenReclaimed    uint32
+	redirectScratch     mapScanScratch[listenerLookupKey, originalDestinationValue]
+	tokenScratch        mapScanScratch[uint64, listenerLookupKey]
+	reclaimCandidates   []udpReclaimCandidate
+	reclaimCandidateSet map[udpReclaimCandidate]struct{}
+	liveSockets         map[uint64]struct{}
+	redirectReclaimed   uint32
+	tokenReclaimed      uint32
+	reclaimDuplicates   uint32
 }
 
 func (s *cgroupRecoveryStore) reset() {
@@ -31,9 +33,33 @@ func (s *cgroupRecoveryStore) reset() {
 	s.redirectScratch = mapScanScratch[listenerLookupKey, originalDestinationValue]{}
 	s.tokenScratch = mapScanScratch[uint64, listenerLookupKey]{}
 	s.reclaimCandidates = nil
+	s.reclaimCandidateSet = nil
 	s.liveSockets = nil
 	s.redirectReclaimed = 0
 	s.tokenReclaimed = 0
+	s.reclaimDuplicates = 0
+}
+
+func (s *cgroupRecoveryStore) beginReclaimCandidates() {
+	s.reclaimCandidates = s.reclaimCandidates[:0]
+	if s.reclaimCandidateSet == nil {
+		s.reclaimCandidateSet = make(map[udpReclaimCandidate]struct{})
+	} else {
+		clear(s.reclaimCandidateSet)
+	}
+	s.reclaimDuplicates = 0
+}
+
+func (s *cgroupRecoveryStore) addReclaimCandidate(candidate udpReclaimCandidate) {
+	if candidate.cookie == 0 {
+		return
+	}
+	if _, exists := s.reclaimCandidateSet[candidate]; exists {
+		s.reclaimDuplicates++
+		return
+	}
+	s.reclaimCandidateSet[candidate] = struct{}{}
+	s.reclaimCandidates = append(s.reclaimCandidates, candidate)
 }
 
 func (s *cgroupRecoveryStore) finishReclaimTraversal(redirectScan, tokenScan mapScanResult, capacity uint32) MapUsage {

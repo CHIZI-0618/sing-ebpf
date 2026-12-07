@@ -116,9 +116,9 @@ Keep loss sources separate:
 - Reader failure: the event reader stopped or failed.
 - Scan outcome: complete, partial or failed recovery work.
 - Released-socket reclaim: in the LRU cleanup variant, scans that reconciled
-  UDP state against live sockets, entries reclaimed, skipped passes with the
-  last skip reason, failures, whether occupancy pressure is active, and how
-  often it was entered.
+  UDP state against live sockets, candidate duplicates, entries reclaimed,
+  skipped passes with the last skip reason, failures, whether occupancy
+  pressure is active, and how often it was entered.
 
 `KernelEventDropsKnown` is false before a successful watchdog sample and after
 a failed read. A cached number without that flag is not a current measurement.

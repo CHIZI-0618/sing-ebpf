@@ -72,6 +72,7 @@ type UDPRecoveryScheduler struct {
 	sweepFailures     atomic.Uint64
 	reclaimScans      atomic.Uint64
 	reclaimedSockets  atomic.Uint64
+	reclaimDuplicates atomic.Uint64
 	reclaimSkips      atomic.Uint64
 	reclaimSkipReason atomic.Value
 	reclaimFailures   atomic.Uint64
@@ -95,6 +96,7 @@ type UDPRecoveryDiagnostics struct {
 	SweepFailures              uint64 `json:"sweep_failures"`
 	ReleasedSocketScans        uint64 `json:"released_socket_scans"`
 	ReleasedSocketsReclaimed   uint64 `json:"released_sockets_reclaimed"`
+	ReleasedSocketDuplicates   uint64 `json:"released_socket_candidate_duplicates"`
 	ReleasedSocketScanSkips    uint64 `json:"released_socket_scan_skips"`
 	ReleasedSocketSkipReason   string `json:"released_socket_skip_reason,omitempty"`
 	ReleasedSocketScanFailures uint64 `json:"released_socket_scan_failures"`
@@ -113,7 +115,8 @@ func (s *UDPRecoveryScheduler) Diagnostics() UDPRecoveryDiagnostics {
 		DeadlineOverflows: s.deadlineOverflows.Load(), ReaderFailures: s.readerFailures.Load(),
 		Sweeps: s.sweeps.Load(), PartialSweeps: s.partialSweeps.Load(), SweepFailures: s.sweepFailures.Load(),
 		ReleasedSocketScans: s.reclaimScans.Load(), ReleasedSocketsReclaimed: s.reclaimedSockets.Load(),
-		ReleasedSocketScanSkips: s.reclaimSkips.Load(), ReleasedSocketSkipReason: skipReason,
+		ReleasedSocketDuplicates: s.reclaimDuplicates.Load(),
+		ReleasedSocketScanSkips:  s.reclaimSkips.Load(), ReleasedSocketSkipReason: skipReason,
 		ReleasedSocketScanFailures: s.reclaimFailures.Load(),
 		ReleasedSocketPressure:     s.reclaimPressure.Load(), ReleasedSocketPressures: s.pressureEntries.Load(),
 	}
@@ -144,6 +147,7 @@ func (s *UDPRecoveryScheduler) reclaim(backend udpReleasedSocketReclaimer) (core
 	default:
 		s.reclaimScans.Add(1)
 		s.reclaimedSockets.Add(uint64(result.Reclaimed))
+		s.reclaimDuplicates.Add(uint64(result.Duplicates))
 		s.updateReclaimPressure(result)
 	}
 	return result, err

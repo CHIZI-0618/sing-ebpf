@@ -18,11 +18,12 @@ const (
 )
 
 type UDPSocketReclaimResult struct {
-	Scanned   uint32
-	Reclaimed uint32
-	Complete  bool
-	Skipped   string
-	Usage     MapUsage
+	Scanned    uint32
+	Reclaimed  uint32
+	Duplicates uint32
+	Complete   bool
+	Skipped    string
+	Usage      MapUsage
 }
 
 type udpReclaimCandidate struct {
@@ -60,25 +61,25 @@ func (b *CgroupBackend) reclaimReleasedUDPSockets(
 		return UDPSocketReclaimResult{}, errBackendClosed
 	}
 	store := &b.recovery
-	store.reclaimCandidates = store.reclaimCandidates[:0]
+	store.beginReclaimCandidates()
 	capacity := b.mapCapacity.UDPRedirect
 	redirectScan, err := store.redirectScratch.scan(redirectMap, capacity, budget,
 		func(key listenerLookupKey, value originalDestinationValue) {
-			if value.SocketCookie != 0 {
-				store.reclaimCandidates = append(store.reclaimCandidates, udpReclaimCandidate{key: key, cookie: value.SocketCookie})
-			}
+			store.addReclaimCandidate(udpReclaimCandidate{key: key, cookie: value.SocketCookie})
 		})
 	if err != nil {
 		return UDPSocketReclaimResult{}, E.Cause(err, "scan UDP redirect state")
 	}
-	tokenScan, err := store.tokenScratch.scan(tokenMap, capacity, budget,
-		func(cookie uint64, key listenerLookupKey) {
-			if cookie != 0 {
-				store.reclaimCandidates = append(store.reclaimCandidates, udpReclaimCandidate{key: key, cookie: cookie})
-			}
-		})
-	if err != nil {
-		return UDPSocketReclaimResult{}, E.Cause(err, "scan UDP token state")
+	var tokenScan mapScanResult
+	remaining := budget - min(budget, redirectScan.Scanned)
+	if remaining > 0 {
+		tokenScan, err = store.tokenScratch.scan(tokenMap, capacity, remaining,
+			func(cookie uint64, key listenerLookupKey) {
+				store.addReclaimCandidate(udpReclaimCandidate{key: key, cookie: cookie})
+			})
+		if err != nil {
+			return UDPSocketReclaimResult{}, E.Cause(err, "scan UDP token state")
+		}
 	}
 	if redirectScan.Restarted {
 		store.redirectReclaimed = 0
@@ -90,8 +91,9 @@ func (b *CgroupBackend) reclaimReleasedUDPSockets(
 		result.Usage = store.finishReclaimTraversal(redirectScan, tokenScan, capacity)
 	}()
 	result = UDPSocketReclaimResult{
-		Scanned:  redirectScan.Scanned + tokenScan.Scanned,
-		Complete: redirectScan.Complete && tokenScan.Complete,
+		Scanned:    redirectScan.Scanned + tokenScan.Scanned,
+		Duplicates: store.reclaimDuplicates,
+		Complete:   redirectScan.Complete && tokenScan.Complete,
 	}
 	if len(store.reclaimCandidates) == 0 {
 		return result, nil

@@ -4,6 +4,26 @@ package core
 
 import "testing"
 
+func TestReclaimCandidatesAreDeduplicated(t *testing.T) {
+	var store cgroupRecoveryStore
+	key := listenerLookupKey{Family: addressFamilyIPv4, Protocol: ProtocolUDP, ListenerPort: 53}
+	candidate := udpReclaimCandidate{key: key, cookie: 7}
+	store.beginReclaimCandidates()
+	store.addReclaimCandidate(candidate)
+	store.addReclaimCandidate(candidate)
+	store.addReclaimCandidate(udpReclaimCandidate{key: key, cookie: 8})
+	if len(store.reclaimCandidates) != 2 {
+		t.Fatalf("candidate count = %d, want 2", len(store.reclaimCandidates))
+	}
+	if store.reclaimDuplicates != 1 {
+		t.Fatalf("duplicate count = %d, want 1", store.reclaimDuplicates)
+	}
+	store.beginReclaimCandidates()
+	if len(store.reclaimCandidates) != 0 || store.reclaimDuplicates != 0 {
+		t.Fatalf("begin did not reset candidates: len=%d duplicates=%d", len(store.reclaimCandidates), store.reclaimDuplicates)
+	}
+}
+
 func TestFinishReclaimTraversalReportsUsage(t *testing.T) {
 	var store cgroupRecoveryStore
 	store.redirectReclaimed = 3
