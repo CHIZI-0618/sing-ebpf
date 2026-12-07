@@ -17,12 +17,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - android: android11
-            kernel: '5.4'
-            commit: 91d385eb2a413918a037a93089f8e29910fdf707
           - android: android12
+            kernel: '5.4'
+            commit: 250657e3e4fa0189d0ebf710093551ba4a1ea9c1
+          - android: android13
             kernel: '5.10'
-            commit: 8a41a3175149d7aa04c410d41dc4902dcbdd1357
+            commit: 1e78a68a8f974ec6f1723e225894feac15741a07
           - android: android14
             kernel: '5.15'
             commit: 31ad3057811b3f1d6a885e4817293f92ff403fc0
@@ -48,7 +48,7 @@ jobs:
           sudo apt-get update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get --no-install-recommends install -y \
             qemu-system-x86 qemu-guest-agent ovmf build-essential flex bison libssl-dev libelf-dev \
-            bc iptables iproute2 dwarves lz4
+            bc iptables iproute2 dwarves libdw-dev lz4
       - name: Cache pinned GKI kernel
         id: kernel-cache
         uses: actions/cache/restore@v4
