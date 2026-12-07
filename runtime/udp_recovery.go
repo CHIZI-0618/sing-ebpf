@@ -71,6 +71,7 @@ type UDPRecoveryScheduler struct {
 	partialSweeps     atomic.Uint64
 	sweepFailures     atomic.Uint64
 	reclaimScans      atomic.Uint64
+	reclaimScanned    atomic.Uint64
 	reclaimedSockets  atomic.Uint64
 	reclaimDuplicates atomic.Uint64
 	reclaimSkips      atomic.Uint64
@@ -86,22 +87,23 @@ type UDPRecoveryScheduler struct {
 // UDPRecoveryDiagnostics separates kernel notification loss from bounded
 // userspace buffers. Reading it performs no map access or recovery work.
 type UDPRecoveryDiagnostics struct {
-	KernelEventDropsKnown      bool   `json:"kernel_event_drops_known"`
-	KernelEventDrops           uint64 `json:"kernel_event_drops"`
-	UserspaceQueueOverflows    uint64 `json:"userspace_queue_overflows"`
-	DeadlineOverflows          uint64 `json:"deadline_overflows"`
-	ReaderFailures             uint64 `json:"reader_failures"`
-	Sweeps                     uint64 `json:"sweeps"`
-	PartialSweeps              uint64 `json:"partial_sweeps"`
-	SweepFailures              uint64 `json:"sweep_failures"`
-	ReleasedSocketScans        uint64 `json:"released_socket_scans"`
-	ReleasedSocketsReclaimed   uint64 `json:"released_sockets_reclaimed"`
-	ReleasedSocketDuplicates   uint64 `json:"released_socket_candidate_duplicates"`
-	ReleasedSocketScanSkips    uint64 `json:"released_socket_scan_skips"`
-	ReleasedSocketSkipReason   string `json:"released_socket_skip_reason,omitempty"`
-	ReleasedSocketScanFailures uint64 `json:"released_socket_scan_failures"`
-	ReleasedSocketPressure     bool   `json:"released_socket_pressure"`
-	ReleasedSocketPressures    uint64 `json:"released_socket_pressures"`
+	KernelEventDropsKnown        bool   `json:"kernel_event_drops_known"`
+	KernelEventDrops             uint64 `json:"kernel_event_drops"`
+	UserspaceQueueOverflows      uint64 `json:"userspace_queue_overflows"`
+	DeadlineOverflows            uint64 `json:"deadline_overflows"`
+	ReaderFailures               uint64 `json:"reader_failures"`
+	Sweeps                       uint64 `json:"sweeps"`
+	PartialSweeps                uint64 `json:"partial_sweeps"`
+	SweepFailures                uint64 `json:"sweep_failures"`
+	ReleasedSocketScans          uint64 `json:"released_socket_scans"`
+	ReleasedSocketEntriesScanned uint64 `json:"released_socket_entries_scanned"`
+	ReleasedSocketsReclaimed     uint64 `json:"released_sockets_reclaimed"`
+	ReleasedSocketDuplicates     uint64 `json:"released_socket_candidate_duplicates"`
+	ReleasedSocketScanSkips      uint64 `json:"released_socket_scan_skips"`
+	ReleasedSocketSkipReason     string `json:"released_socket_skip_reason,omitempty"`
+	ReleasedSocketScanFailures   uint64 `json:"released_socket_scan_failures"`
+	ReleasedSocketPressure       bool   `json:"released_socket_pressure"`
+	ReleasedSocketPressures      uint64 `json:"released_socket_pressures"`
 }
 
 func (s *UDPRecoveryScheduler) Diagnostics() UDPRecoveryDiagnostics {
@@ -115,8 +117,9 @@ func (s *UDPRecoveryScheduler) Diagnostics() UDPRecoveryDiagnostics {
 		DeadlineOverflows: s.deadlineOverflows.Load(), ReaderFailures: s.readerFailures.Load(),
 		Sweeps: s.sweeps.Load(), PartialSweeps: s.partialSweeps.Load(), SweepFailures: s.sweepFailures.Load(),
 		ReleasedSocketScans: s.reclaimScans.Load(), ReleasedSocketsReclaimed: s.reclaimedSockets.Load(),
-		ReleasedSocketDuplicates: s.reclaimDuplicates.Load(),
-		ReleasedSocketScanSkips:  s.reclaimSkips.Load(), ReleasedSocketSkipReason: skipReason,
+		ReleasedSocketEntriesScanned: s.reclaimScanned.Load(),
+		ReleasedSocketDuplicates:     s.reclaimDuplicates.Load(),
+		ReleasedSocketScanSkips:      s.reclaimSkips.Load(), ReleasedSocketSkipReason: skipReason,
 		ReleasedSocketScanFailures: s.reclaimFailures.Load(),
 		ReleasedSocketPressure:     s.reclaimPressure.Load(), ReleasedSocketPressures: s.pressureEntries.Load(),
 	}
@@ -135,6 +138,7 @@ func (s *UDPRecoveryScheduler) sweep() (core.UDPRecoverySweepResult, error) {
 
 func (s *UDPRecoveryScheduler) reclaim(backend udpReleasedSocketReclaimer) (core.UDPSocketReclaimResult, error) {
 	result, err := backend.ReclaimReleasedUDPSockets(s.config.SweepBudget)
+	s.reclaimScanned.Add(uint64(result.Scanned))
 	switch {
 	case err != nil:
 		s.reclaimFailures.Add(1)

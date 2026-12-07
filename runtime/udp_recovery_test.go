@@ -334,8 +334,8 @@ func TestUDPRecoverySchedulerFallbackReclaimsReleasedSockets(t *testing.T) {
 		testUDPRecoveryBackend: newTestUDPRecoveryBackend(),
 		reclaims:               make(chan uint32, 16),
 		results: []core.UDPSocketReclaimResult{
-			{Reclaimed: 3},
-			{Reclaimed: 2, Complete: true},
+			{Scanned: 4, Duplicates: 1, Reclaimed: 3},
+			{Scanned: 3, Duplicates: 2, Reclaimed: 2, Complete: true},
 			{Complete: true, Skipped: core.UDPSocketReclaimForeignNamespace},
 			{Complete: true, Skipped: core.UDPSocketReclaimNotRequired},
 		},
@@ -358,6 +358,7 @@ func TestUDPRecoverySchedulerFallbackReclaimsReleasedSockets(t *testing.T) {
 	for {
 		diagnostics := scheduler.Diagnostics()
 		if diagnostics.ReleasedSocketScans == 2 && diagnostics.ReleasedSocketsReclaimed == 5 &&
+			diagnostics.ReleasedSocketEntriesScanned == 7 && diagnostics.ReleasedSocketDuplicates == 3 &&
 			diagnostics.ReleasedSocketScanSkips == 1 &&
 			diagnostics.ReleasedSocketSkipReason == core.UDPSocketReclaimForeignNamespace &&
 			diagnostics.ReleasedSocketScanFailures == 0 {
