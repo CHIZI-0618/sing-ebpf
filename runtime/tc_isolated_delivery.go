@@ -155,8 +155,9 @@ func (d *tcDataPlane) createIsolatedTCDeliveryCandidate(kind string) (*tcDeliver
 			return err
 		}
 		lookupProgram := rawTCBackend(d.backend).UDPSKLookupProgram()
+		udpEnabled := rawTCBackend(d.backend).UDPEnabled()
 		switch {
-		case !rawTCBackend(d.backend).UDPEnabled():
+		case !udpEnabled:
 			// TCP-only runtimes do not have a UDP listener path to optimize.
 		case lookupProgram == nil:
 			owner.udpLookupFallback = "sk_lookup_program_unavailable"
@@ -175,7 +176,7 @@ func (d *tcDataPlane) createIsolatedTCDeliveryCandidate(kind string) (*tcDeliver
 				owner.udpLookupMode = "sk_lookup"
 			}
 		}
-		if owner.udpLookupMode == "" {
+		if udpEnabled && owner.udpLookupMode == "" {
 			owner.udpLookupMode = d.backend.UDPListenerLookupMode()
 		}
 		if owner.udpLookupSelection != nil {

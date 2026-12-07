@@ -491,3 +491,18 @@ func TestTransitionTCXInterfaceRoleReportsRollbackDetachFailure(t *testing.T) {
 		t.Fatalf("transition error %v does not preserve attach and rollback failures", err)
 	}
 }
+
+func TestTCDiagnosticsTCPOnlyOmitsUDPDeliverySelection(t *testing.T) {
+	d := &tcDataPlane{
+		delivery: &tcDeliveryLink{
+			udpLookupMode: "",
+		},
+	}
+	diagnostics := d.TCDiagnostics()
+	if diagnostics.UDPListenerLookupMode != "" {
+		t.Fatalf("TCP-only TCDiagnostics UDPListenerLookupMode = %q, want empty", diagnostics.UDPListenerLookupMode)
+	}
+	if selection, ok := diagnostics.Selections["udp_delivery"]; ok {
+		t.Fatalf("TCP-only TCDiagnostics unexpectedly reported udp_delivery: %+v", selection)
+	}
+}

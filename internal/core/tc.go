@@ -808,6 +808,9 @@ func (b *TCBackend) UDPListenerLookupMode() string {
 }
 
 func (b *TCBackend) udpListenerLookupModeLocked() string {
+	if b.control.Flags&tcFlagUDP == 0 {
+		return ""
+	}
 	if !b.udpListenerMap {
 		return "direct"
 	}

@@ -124,12 +124,46 @@ func TestTCSelectionRequiresListenerRegistration(t *testing.T) {
 }
 
 func TestBatchSelectionUsesObservedCommandResult(t *testing.T) {
+	if mapBatchUnknown != 0 {
+		t.Fatalf("mapBatchUnknown = %d, want 0 to match zero atomic.Int32", mapBatchUnknown)
+	}
 	var support mapBatchSupport
 	if support.selection().Verified {
 		t.Fatal("unknown batch support advertised as active")
 	}
+	if !support.mode.CompareAndSwap(mapBatchUnknown, mapBatchSupported) {
+		t.Fatal("zero-value batch support failed to transition to supported")
+	}
+	if s := support.selection(); !s.Verified || s.Selected != "batch" {
+		t.Fatalf("wrong supported selection: %+v", s)
+	}
 	support.mode.Store(mapBatchUnsupported)
 	if s := support.selection(); !s.Verified || s.Selected != "per_key" || len(s.FallbackAttempts) != 1 {
 		t.Fatalf("wrong fallback: %+v", s)
+	}
+}
+
+func TestTCBackendTCPOnlyOmitsUDPLookupMode(t *testing.T) {
+	for _, udpMap := range []bool{false, true} {
+		b := &TCBackend{
+			runtime:            &tcRuntime{programs: make([]*CiliumEBPF.Program, tcProgramCount)},
+			tcpListenerMap:     true,
+			udpListenerMap:     udpMap,
+			control:            tcControl{Flags: tcFlagTCP},
+			tcpListenerEnabled: [2]bool{true, false},
+		}
+		if mode := b.UDPListenerLookupMode(); mode != "" {
+			t.Fatalf("TCP-only UDPListenerLookupMode (udpListenerMap=%v) = %q, want empty", udpMap, mode)
+		}
+		selections, _, snapshotUDPMode, _ := b.SelectionSnapshot()
+		if snapshotUDPMode != "" {
+			t.Fatalf("TCP-only SelectionSnapshot UDP mode (udpListenerMap=%v) = %q, want empty", udpMap, snapshotUDPMode)
+		}
+		if _, ok := selections["udp_listener"]; ok {
+			t.Fatalf("TCP-only selections unexpectedly contained udp_listener: %+v", selections)
+		}
+		if _, ok := selections["udp_sk_lookup"]; ok {
+			t.Fatalf("TCP-only selections unexpectedly contained udp_sk_lookup: %+v", selections)
+		}
 	}
 }
