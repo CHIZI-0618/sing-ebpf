@@ -24,7 +24,7 @@ const (
 	CompactSharedPacketRewriteBypassCapacity = 8192
 	UDPRecoveryMapCapacity                   = 8192
 	CompactTCPRedirectMapCapacity            = 8192
-	CompactUDPRedirectMapCapacity            = 8192
+	CompactUDPRedirectMapCapacity            = 16384
 	CompactUDPPeerMapCapacity                = 4096
 	CompactUDPFlowMapCapacity                = 16384
 	CompactSocketBypassMapCapacity           = 8192

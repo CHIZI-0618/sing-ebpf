@@ -35,7 +35,10 @@ longer reported by `NETLINK_SOCK_DIAG`, so state of released sockets does not
 wait for eviction. The map scan precedes the socket dump and every deletion
 rechecks the owning cookie; a socket created during the pass is therefore
 retained. Reclaimed original destinations enter the recovery map, as socket
-release would. The socket dump covers only the backend's network namespace: a
+release would. A completed traversal also projects redirect and token map
+occupancy at the fallback interval from the remaining entries and the reclaim
+rate; at 70% the pass repeats every second instead, until three projections stay
+at or below 50%. A skipped pass leaves this pressure mode. The socket dump covers only the backend's network namespace: a
 pass is skipped and reported as `foreign_network_namespace` while any process
 uses another one. Namespaces referenced only by a file descriptor or bind mount
 are not detected. A kernel without UDP socket diagnostics

@@ -35,6 +35,7 @@ type UDPRecoverySchedule struct {
 	Continuation     time.Duration
 	FallbackInterval time.Duration
 	WatchdogInterval time.Duration
+	PressureInterval time.Duration
 }
 
 // UDPRecoveryHooks report scheduler outcomes without coupling the runtime to
@@ -74,6 +75,11 @@ type UDPRecoveryScheduler struct {
 	reclaimSkips      atomic.Uint64
 	reclaimSkipReason atomic.Value
 	reclaimFailures   atomic.Uint64
+	reclaimPressure   atomic.Bool
+	pressureEntries   atomic.Uint64
+	pressureRounds    uint32
+	traversalStarted  time.Time
+	traversalReclaims uint64
 }
 
 // UDPRecoveryDiagnostics separates kernel notification loss from bounded
@@ -92,6 +98,8 @@ type UDPRecoveryDiagnostics struct {
 	ReleasedSocketScanSkips    uint64 `json:"released_socket_scan_skips"`
 	ReleasedSocketSkipReason   string `json:"released_socket_skip_reason,omitempty"`
 	ReleasedSocketScanFailures uint64 `json:"released_socket_scan_failures"`
+	ReleasedSocketPressure     bool   `json:"released_socket_pressure"`
+	ReleasedSocketPressures    uint64 `json:"released_socket_pressures"`
 }
 
 func (s *UDPRecoveryScheduler) Diagnostics() UDPRecoveryDiagnostics {
@@ -107,6 +115,7 @@ func (s *UDPRecoveryScheduler) Diagnostics() UDPRecoveryDiagnostics {
 		ReleasedSocketScans: s.reclaimScans.Load(), ReleasedSocketsReclaimed: s.reclaimedSockets.Load(),
 		ReleasedSocketScanSkips: s.reclaimSkips.Load(), ReleasedSocketSkipReason: skipReason,
 		ReleasedSocketScanFailures: s.reclaimFailures.Load(),
+		ReleasedSocketPressure:     s.reclaimPressure.Load(), ReleasedSocketPressures: s.pressureEntries.Load(),
 	}
 }
 
@@ -127,15 +136,49 @@ func (s *UDPRecoveryScheduler) reclaim(backend udpReleasedSocketReclaimer) (core
 	case err != nil:
 		s.reclaimFailures.Add(1)
 	case result.Skipped == core.UDPSocketReclaimNotRequired:
+		s.leaveReclaimPressure()
 	case result.Skipped != "":
 		s.reclaimSkips.Add(1)
 		s.reclaimSkipReason.Store(result.Skipped)
+		s.leaveReclaimPressure()
 	default:
 		s.reclaimScans.Add(1)
 		s.reclaimedSockets.Add(uint64(result.Reclaimed))
+		s.updateReclaimPressure(result)
 	}
 	return result, err
 }
+
+func (s *UDPRecoveryScheduler) updateReclaimPressure(result core.UDPSocketReclaimResult) {
+	s.traversalReclaims += uint64(result.Reclaimed)
+	if result.Usage.Capacity == 0 {
+		return
+	}
+	now := time.Now()
+	elapsed := now.Sub(s.traversalStarted)
+	projected := uint64(result.Usage.Entries)
+	if elapsed > 0 {
+		projected += s.traversalReclaims * uint64(s.config.FallbackInterval) / uint64(elapsed)
+	}
+	s.traversalStarted = now
+	s.traversalReclaims = 0
+	usage := core.MapUsage{Entries: uint32(min(projected, uint64(result.Usage.Capacity))), Capacity: result.Usage.Capacity}
+	active, rounds, entered, _ := UpdateMapPressure(s.reclaimPressure.Load(), s.pressureRounds, usage, udpReclaimPressure)
+	s.reclaimPressure.Store(active)
+	s.pressureRounds = rounds
+	if entered {
+		s.pressureEntries.Add(1)
+	}
+}
+
+func (s *UDPRecoveryScheduler) leaveReclaimPressure() {
+	s.reclaimPressure.Store(false)
+	s.pressureRounds = 0
+	s.traversalStarted = time.Now()
+	s.traversalReclaims = 0
+}
+
+var udpReclaimPressure = MapPressureHysteresis{EnterPercent: 70, ExitPercent: 50, ExitRounds: 3}
 
 const (
 	defaultUDPRecoveryMaxIdle          = 30 * time.Second
@@ -144,6 +187,7 @@ const (
 	defaultUDPRecoveryContinuation     = 100 * time.Millisecond
 	defaultUDPRecoveryFallbackInterval = 10 * time.Second
 	defaultUDPRecoveryWatchdogInterval = 10 * time.Second
+	defaultUDPRecoveryPressureInterval = time.Second
 )
 
 func NewUDPRecoveryScheduler(backend UDPRecoveryBackend, config UDPRecoverySchedule, hooks UDPRecoveryHooks) *UDPRecoveryScheduler {
@@ -164,6 +208,9 @@ func NewUDPRecoveryScheduler(backend UDPRecoveryBackend, config UDPRecoverySched
 	}
 	if config.WatchdogInterval <= 0 {
 		config.WatchdogInterval = defaultUDPRecoveryWatchdogInterval
+	}
+	if config.PressureInterval <= 0 {
+		config.PressureInterval = defaultUDPRecoveryPressureInterval
 	}
 	return &UDPRecoveryScheduler{backend: backend, config: config, hooks: hooks}
 }
@@ -343,6 +390,7 @@ func (s *UDPRecoveryScheduler) run(ctx context.Context, done chan<- struct{}) {
 }
 
 func (s *UDPRecoveryScheduler) runFallback(ctx context.Context) {
+	s.traversalStarted = time.Now()
 	watchdog := time.NewTicker(s.config.FallbackInterval)
 	defer watchdog.Stop()
 	job := s.maintenanceJob()
@@ -363,21 +411,24 @@ func (s *UDPRecoveryScheduler) runFallback(ctx context.Context) {
 			s.debug("sweep stale UDP recovery entries", err)
 		}
 		complete := result.Complete
+		pressure := false
 		if reclaimer, ok := s.backend.(udpReleasedSocketReclaimer); ok && err == nil {
 			reclaim, reclaimErr := s.reclaim(reclaimer)
 			if reclaimErr != nil && !s.backend.IsClosed() {
 				s.debug("reclaim released UDP socket state", reclaimErr)
 			}
 			complete = complete && reclaim.Complete
+			pressure = s.reclaimPressure.Load()
 			err = reclaimErr
 		}
-		job.Finish(time.Now(), complete, false, err)
+		job.Finish(time.Now(), complete, pressure, err)
 	}
 }
 
 func (s *UDPRecoveryScheduler) maintenanceJob() *MaintenanceJob {
 	return NewMaintenanceJob(MaintenanceSchedule{Watchdog: s.config.FallbackInterval,
-		Continuation: s.config.Continuation, Cooldown: s.config.Continuation, MaxFailures: 5})
+		Continuation: s.config.Continuation, Cooldown: s.config.Continuation,
+		Pressure: s.config.PressureInterval, MaxFailures: 5})
 }
 
 func (s *UDPRecoveryScheduler) runEventDriven(ctx context.Context, events <-chan core.UDPReleaseEvent, sweepWake, expiryWake, readerError <-chan struct{}) {

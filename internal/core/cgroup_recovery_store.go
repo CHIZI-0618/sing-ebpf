@@ -17,6 +17,8 @@ type cgroupRecoveryStore struct {
 	tokenScratch      mapScanScratch[uint64, listenerLookupKey]
 	reclaimCandidates []udpReclaimCandidate
 	liveSockets       map[uint64]struct{}
+	redirectReclaimed uint32
+	tokenReclaimed    uint32
 }
 
 func (s *cgroupRecoveryStore) reset() {
@@ -30,4 +32,20 @@ func (s *cgroupRecoveryStore) reset() {
 	s.tokenScratch = mapScanScratch[uint64, listenerLookupKey]{}
 	s.reclaimCandidates = nil
 	s.liveSockets = nil
+	s.redirectReclaimed = 0
+	s.tokenReclaimed = 0
+}
+
+func (s *cgroupRecoveryStore) finishReclaimTraversal(redirectScan, tokenScan mapScanResult, capacity uint32) MapUsage {
+	var usage MapUsage
+	if redirectScan.Complete {
+		usage = MapUsage{Entries: redirectScan.Entries - min(redirectScan.Entries, s.redirectReclaimed), Capacity: capacity}
+		s.redirectReclaimed = 0
+	}
+	if tokenScan.Complete {
+		entries := tokenScan.Entries - min(tokenScan.Entries, s.tokenReclaimed)
+		usage = MapUsage{Entries: max(usage.Entries, entries), Capacity: capacity}
+		s.tokenReclaimed = 0
+	}
+	return usage
 }
