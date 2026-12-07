@@ -7,9 +7,11 @@ case "$commit" in
   *) echo "unsupported GKI commit: $commit" >&2; exit 1 ;;
 esac
 mkdir -p "$work"
-curl --fail --location --retry 3 \
+curl --fail --location --retry 5 --retry-all-errors \
   "https://android.googlesource.com/kernel/common/+archive/$commit.tar.gz" \
-  -o "$work/kernel.tar.gz"
+  -o "$work/kernel.tar.gz.tmp"
+gzip -t "$work/kernel.tar.gz.tmp"
+mv "$work/kernel.tar.gz.tmp" "$work/kernel.tar.gz"
 mkdir -p "$work/linux-gki"
 tar -xzf "$work/kernel.tar.gz" -C "$work/linux-gki"
 cd "$work/linux-gki"
