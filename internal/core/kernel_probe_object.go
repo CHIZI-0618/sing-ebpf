@@ -103,6 +103,7 @@ func loadCgroupProbeObject(plan kernelProbePlan) (string, error) {
 		programs:               make([]*CiliumEBPF.Program, cgroupProgramCount),
 		enable_tcp:             plan.enableTCP,
 		enable_udp:             plan.enableUDP,
+		sk_storage:             cgroupSocketStorageSupported(),
 		coarse_time_supported:  plan.enableUDP && features.HaveProgramHelper(CiliumEBPF.CGroupSockAddr, asm.FnKtimeGetCoarseNs) == nil,
 		getpeername4_supported: probeGetpeernameSupport(CiliumEBPF.AttachCgroupInet4GetPeername),
 		getpeername6_supported: probeGetpeernameSupport(CiliumEBPF.AttachCgroupInet6GetPeername),
@@ -124,12 +125,21 @@ func loadCgroupProbeObject(plan kernelProbePlan) (string, error) {
 	selfBypassMap, err := selfBypass.PreparedMap()
 	if err == nil {
 		err = prepareCgroupMaps(runtimeState, mapCapacity, 0, 0, selfBypassMap, dualStackCIDRPrefixes{})
+		if err != nil && runtimeState.sk_storage {
+			_ = closeMaps(runtimeState.maps)
+			runtimeState.maps = make(map[string]*CiliumEBPF.Map)
+			runtimeState.sk_storage = false
+			err = prepareCgroupMaps(runtimeState, mapCapacity, 0, 0, selfBypassMap, dualStackCIDRPrefixes{})
+		}
 	}
 	if err == nil {
 		runtimeState.programs, err = backend.loadCgroupObjectPrograms()
 	}
 	detail := "Loaded the generated cgroup programs and their real map specifications without attaching cgroup hooks."
 	if err == nil {
+		if runtimeState.sk_storage {
+			detail += " The socket-storage peer variant loaded."
+		}
 		if runtimeState.coarse_time_supported {
 			detail += " The coarse-time UDP variant loaded."
 		}

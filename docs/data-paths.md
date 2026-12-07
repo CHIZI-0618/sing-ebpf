@@ -29,8 +29,9 @@ original peer when the listener replies from the token address.
 
 The TCP token map is an LRU map so abandoned attempts cannot permanently exhaust
 it. UDP uses socket-release cleanup when the optional hook is available and a
-bounded LRU variant otherwise. Connected peer state can use non-cloned socket
-storage when both storage and release support are available. Otherwise it uses
+bounded LRU variant otherwise. Connected peer state uses non-cloned socket
+storage when the map type and helper are available, independently of release
+support, because the kernel frees it with the socket. Otherwise it uses
 cookie-keyed peer maps. Coarse-time objects retain a precise-time fallback.
 
 Optional getpeername hooks restore the original peer of connected sockets. If
