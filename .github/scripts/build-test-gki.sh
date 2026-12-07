@@ -28,6 +28,14 @@ scripts/config --disable SECURITY_SELINUX \
   --enable IPV6 --enable IP_ADVANCED_ROUTER --enable IP_MULTIPLE_TABLES --enable IPV6_MULTIPLE_TABLES \
   --enable VIRTIO --enable VIRTIO_PCI --enable VIRTIO_CONSOLE --enable VIRTIO_NET \
   --enable NET_9P --enable NET_9P_VIRTIO --enable 9P_FS --enable DEVTMPFS --enable DEVTMPFS_MOUNT
+# Recent Android common trees exceed the host pahole per-CPU variable limit
+# while producing kernel BTF. The eBPF objects are BTF-free, and upstream
+# compatibility jobs separately exercise the optional BTF-backed paths.
+case "$commit" in
+  fdd8df22a4c485d57c14f4b920373d42165c864e|04b584496c298e636f429dbcda94f4d338a61e2c)
+    scripts/config --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES
+    ;;
+esac
 make olddefconfig
 make -j"$(nproc)" bzImage
 cp arch/x86/boot/bzImage "$work/bzImage"
