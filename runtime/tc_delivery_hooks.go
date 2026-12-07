@@ -14,7 +14,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var attachDeliveryNetkit = link.AttachNetkit
+var (
+	attachDeliveryNetkit = link.AttachNetkit
+	attachPrivateLookup  = link.AttachNetNs
+)
 
 // Only caller-owned delivery devices use this unordered chain. Public TC
 // interfaces continue to use the priority-aware attachment implementation.
@@ -93,9 +96,14 @@ func (d *tcDeliveryLink) attachNativeDelivery(backend *commonEBPF.TCBackend) err
 		return err
 	}
 	err = d.namespace.with(func() error {
-		var attachErr error
-		d.privateLookupLink, attachErr = link.AttachNetNs(int(d.namespace.handle), d.privateLookup.Programs["sing_ebpf_private_lookup"])
-		return attachErr
+		attached, attachErr := attachPrivateLookup(int(d.namespace.handle), d.privateLookup.Programs["sing_ebpf_private_lookup"])
+		if attachErr != nil {
+			return attachErr
+		}
+		if attached != nil {
+			d.privateLookupLink = attached
+		}
+		return nil
 	})
 	if err != nil {
 		return err
