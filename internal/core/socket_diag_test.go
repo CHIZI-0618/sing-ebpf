@@ -109,6 +109,26 @@ func TestUDPSocketDiagUnavailable(t *testing.T) {
 	}
 }
 
+func TestParseInetDiagMessagesRejectsIncompleteDump(t *testing.T) {
+	interrupted := appendTestNetlinkMessage(nil, unix.NLMSG_DONE, 1, testNetlinkStatus(0))
+	binary.NativeEndian.PutUint16(interrupted[6:8], unix.NLM_F_DUMP_INTR)
+	for _, test := range []struct {
+		name string
+		data []byte
+		err  error
+	}{
+		{"interrupted", interrupted, unix.EINTR},
+		{"overrun", appendTestNetlinkMessage(nil, unix.NLMSG_OVERRUN, 0, nil), unix.ENOBUFS},
+		{"trailing_header", append(appendTestNetlinkMessage(nil, unix.SOCK_DIAG_BY_FAMILY, 1, testInetDiagMessage(7)), 1), unix.EBADMSG},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := parseInetDiagMessages(test.data, 1, make(map[uint64]struct{})); !errors.Is(err, test.err) {
+				t.Fatalf("incomplete dump error = %v, want %v", err, test.err)
+			}
+		})
+	}
+}
+
 func TestForeignNetworkNamespaceInUse(t *testing.T) {
 	root := t.TempDir()
 	createNamespace := func(process string) string {

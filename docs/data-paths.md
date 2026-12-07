@@ -32,7 +32,12 @@ it. UDP uses socket-release cleanup when the optional hook is available and a
 bounded LRU variant otherwise. In the LRU variant, the recovery scheduler's
 periodic pass reclaims UDP redirect and token state whose socket cookie is no
 longer reported by `NETLINK_SOCK_DIAG`, so state of released sockets does not
-wait for eviction. The map scan precedes the socket dump and every deletion
+wait for eviction. Both maps share a per-call scan budget and completed phases
+remain paused until the other map finishes. Pressure samples require both
+phases to complete. Candidates are deduplicated by listener key and socket
+cookie within each call. A two-second deadline bounds socket diagnostics;
+interrupted, overflowing or malformed dumps never establish socket absence.
+The map scan precedes the socket dump and every deletion
 rechecks the owning cookie; a socket created during the pass is therefore
 retained. Reclaimed original destinations enter the recovery map, as socket
 release would. A completed traversal also projects redirect and token map

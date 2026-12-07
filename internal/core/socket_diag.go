@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"time"
 
 	E "github.com/sagernet/sing/common/exceptions"
 
@@ -21,6 +22,7 @@ const (
 	inetDiagMessageMinimumSize  = 72
 	inetDiagMessageCookieOffset = 44
 	inetDiagAllStates           = 0xffffffff
+	socketDiagDumpTimeout       = 2 * time.Second
 )
 
 func collectLiveUDPSocketCookies(live map[uint64]struct{}) (string, error) {
@@ -83,11 +85,12 @@ func dumpLiveUDPSocketCookies(live map[uint64]struct{}) error {
 		return E.Cause(err, "bind socket diagnostics")
 	}
 	buffer := make([]byte, socketDiagReceiveBufferSize)
+	deadline := time.Now().Add(socketDiagDumpTimeout)
 	var sequence uint32
 	for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
 		for _, protocol := range []uint8{unix.IPPROTO_UDP, unix.IPPROTO_UDPLITE} {
 			sequence++
-			err = dumpSocketDiag(fd, buffer, sequence, family, protocol, live)
+			err = dumpSocketDiag(fd, buffer, sequence, family, protocol, live, deadline)
 			if protocol == unix.IPPROTO_UDPLITE && errors.Is(err, unix.ENOENT) {
 				continue
 			}
@@ -99,17 +102,28 @@ func dumpLiveUDPSocketCookies(live map[uint64]struct{}) error {
 	return nil
 }
 
-func dumpSocketDiag(fd int, buffer []byte, sequence uint32, family, protocol uint8, live map[uint64]struct{}) error {
+func dumpSocketDiag(fd int, buffer []byte, sequence uint32, family, protocol uint8, live map[uint64]struct{}, deadline time.Time) error {
 	if err := unix.Sendto(fd, encodeInetDiagDumpRequest(sequence, family, protocol), 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return err
 	}
 	for {
-		n, _, flags, _, err := unix.Recvmsg(fd, buffer, nil, 0)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return unix.ETIMEDOUT
+		}
+		timeout := unix.NsecToTimeval(remaining.Nanoseconds())
+		if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &timeout); err != nil {
+			return err
+		}
+		n, _, flags, sender, err := unix.Recvmsg(fd, buffer, nil, 0)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
 		if err != nil {
 			return err
+		}
+		if address, ok := sender.(*unix.SockaddrNetlink); !ok || address.Pid != 0 {
+			return unix.EBADMSG
 		}
 		if flags&unix.MSG_TRUNC != 0 {
 			return unix.EMSGSIZE
@@ -144,12 +158,21 @@ func parseInetDiagMessages(data []byte, sequence uint32, live map[uint64]struct{
 			return false, unix.EBADMSG
 		}
 		messageType := binary.NativeEndian.Uint16(data[4:6])
+		messageFlags := binary.NativeEndian.Uint16(data[6:8])
 		messageSequence := binary.NativeEndian.Uint32(data[8:12])
 		payload := data[unix.NLMSG_HDRLEN:length]
 		aligned := min((int(length)+unix.NLMSG_ALIGNTO-1)&^(unix.NLMSG_ALIGNTO-1), len(data))
 		data = data[aligned:]
+		// OVERRUN can have no request sequence. A partial dump is never
+		// sufficient evidence that a candidate socket no longer exists.
+		if messageType == unix.NLMSG_OVERRUN {
+			return false, unix.ENOBUFS
+		}
 		if messageSequence != sequence {
 			continue
+		}
+		if messageFlags&unix.NLM_F_DUMP_INTR != 0 {
+			return false, unix.EINTR
 		}
 		switch messageType {
 		case unix.NLMSG_DONE:
@@ -174,6 +197,9 @@ func parseInetDiagMessages(data []byte, sequence uint32, live map[uint64]struct{
 				uint64(binary.NativeEndian.Uint32(payload[inetDiagMessageCookieOffset+4:]))<<32
 			live[cookie] = struct{}{}
 		}
+	}
+	if len(data) != 0 {
+		return false, unix.EBADMSG
 	}
 	return false, nil
 }

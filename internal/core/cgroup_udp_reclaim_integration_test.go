@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	CiliumEBPF "github.com/cilium/ebpf"
+	"golang.org/x/sys/unix"
 )
 
 func openTestUDPSocket(t *testing.T, network, address string) (*net.UDPConn, uint64) {
@@ -331,5 +332,27 @@ func TestReclaimReleasedUDPSocketsRetainsNewOwnerIntegration(t *testing.T) {
 	assertTestMapEntry(t, maps.recovery, key, false, "stale owner recovery")
 	if result.Duplicates != 1 {
 		t.Fatalf("duplicate candidates = %d, want 1", result.Duplicates)
+	}
+}
+
+func TestReclaimReleasedUDPSocketsRejectsIncompleteDumpIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "preserve UDP state after incomplete socket dumps")
+	for _, dumpErr := range []error{unix.EINTR, unix.ENOBUFS, unix.ETIMEDOUT, unix.EBADMSG} {
+		t.Run(dumpErr.Error(), func(t *testing.T) {
+			maps := newUDPReclaimTestBackend(t, false)
+			key := testUDPReclaimKey(t, 45000)
+			maps.publishConnected(t, key, 7)
+			result, err := maps.backend.reclaimReleasedUDPSockets(64, func(live map[uint64]struct{}) (string, error) {
+				clear(live)
+				return "", dumpErr
+			})
+			if !errors.Is(err, dumpErr) || result.Reclaimed != 0 {
+				t.Fatalf("partial dump result=%+v err=%v", result, err)
+			}
+			assertTestMapEntry(t, maps.redirect, key, true, "unverified redirect")
+			assertTestMapEntry(t, maps.token, uint64(7), true, "unverified token")
+			assertTestMapEntry(t, maps.reverse, key, true, "unverified reverse")
+			assertTestMapEntry(t, maps.recovery, key, false, "unverified recovery")
+		})
 	}
 }
