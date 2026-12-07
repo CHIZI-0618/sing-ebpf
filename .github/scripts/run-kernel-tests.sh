@@ -5,6 +5,7 @@ set -euo pipefail
 # require the same loopback setup that ordinary Linux distributions provide.
 ip link set dev lo up
 export SING_EBPF_INTEGRATION=1
+export SING_EBPF_VERIFIER_AUDIT=1
 export PATH="$PWD/.kernel-tests/bin:$PATH"
 
 # These are expectations for pinned test guests, not production version gates.

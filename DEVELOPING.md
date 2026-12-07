@@ -112,7 +112,8 @@ make check
 
 1. clears host include-path environment variables;
 2. compiles every selected object for `bpfel` and `bpfeb` with `-mcpu=v1`;
-3. strips BTF and CO-RE sections;
+3. strips BTF and CO-RE sections from packet objects; the optional map-count
+   iterator retains them for kernel type/kfunc relocation;
 4. regenerates Go bindings; and
 5. records generator, dependency, source, and object hashes in
    `internal/bpfgen/manifest.txt`.

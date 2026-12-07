@@ -5,6 +5,7 @@ package core
 import (
 	"errors"
 	"net/netip"
+	"os"
 	"testing"
 
 	CiliumEBPF "github.com/cilium/ebpf"
@@ -132,6 +133,9 @@ func TestTCObjectSelectionMatrixIntegration(t *testing.T) {
 				t.Fatalf("selected storage path drifted: active=%v want=%v", backend.selfStorageActive, test.storage)
 			}
 			states := backend.Selections()
+			if os.Getenv("SING_EBPF_VERIFIER_AUDIT") == "1" {
+				auditVerifierPrograms(t, backend.runtime.programs)
+			}
 			if !test.legacyTCP && states["tcp_listener"].Verified {
 				t.Fatal("object loading alone verified unregistered TCP listeners")
 			}
@@ -199,6 +203,9 @@ func TestCgroupObjectSelectionMatrixIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer backend.Close()
+			if os.Getenv("SING_EBPF_VERIFIER_AUDIT") == "1" {
+				auditVerifierPrograms(t, runtimeState.programs)
+			}
 			if runtimeState.direct_tgid != test.direct || runtimeState.coarse_time_supported != test.coarse || runtimeState.sk_storage != test.storage {
 				t.Fatalf("selected cgroup object drifted: direct=%v coarse=%v storage=%v", runtimeState.direct_tgid, runtimeState.coarse_time_supported, runtimeState.sk_storage)
 			}

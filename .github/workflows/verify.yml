@@ -56,6 +56,7 @@ jobs:
           sudo env \
             "PATH=$PATH" \
             SING_EBPF_INTEGRATION=1 \
+            SING_EBPF_VERIFIER_AUDIT=1 \
             SING_EBPF_REQUIRE_TCX=1 \
             go test -v -count=1 -race \
               -tags with_ebpf,ebpf_integration \
