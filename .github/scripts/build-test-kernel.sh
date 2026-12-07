@@ -30,7 +30,7 @@ scripts/config --disable DEBUG_INFO --disable DEBUG_INFO_BTF --disable SECURITY_
   --enable IPV6 --enable IP_ADVANCED_ROUTER --enable IP_MULTIPLE_TABLES --enable IPV6_MULTIPLE_TABLES \
   --enable VIRTIO --enable VIRTIO_PCI --enable VIRTIO_CONSOLE --enable VIRTIO_NET \
   --enable NET_9P --enable NET_9P_VIRTIO --enable 9P_FS --enable DEVTMPFS --enable DEVTMPFS_MOUNT \
-  --enable INET_DIAG --enable INET_UDP_DIAG
+  --enable INET_DIAG --enable INET_UDP_DIAG --enable INET_DIAG_DESTROY
 case "$version" in
   6.12.*|6.18.*|7.*) scripts/config --enable NETKIT ;;
 esac
@@ -39,6 +39,7 @@ case "$version" in
 esac
 make olddefconfig
 grep -qx 'CONFIG_INET_UDP_DIAG=y' .config
+grep -qx 'CONFIG_INET_DIAG_DESTROY=y' .config
 case "$version" in
   6.12.*|6.18.*|7.*) grep -qx 'CONFIG_NETKIT=y' .config ;;
 esac

@@ -33,6 +33,12 @@ identity in the selection order, report the selected mask, and fall back on any
 socket-option, object-load or policy-install failure. No hard-coded low or high
 bit is safe enough for a library default.
 
+## UDP destroy notifications
+
+The separate [UDP reclaim measurements](udp-reclaim-measurements.md) evaluate
+socket destroy notifications. That experiment remains opt-in: subscribing has
+namespace-wide kernel cost and does not eliminate the reconciliation watchdog.
+
 ## BPF timers
 
 BPF timers can move a deadline callback into the kernel, but do not remove

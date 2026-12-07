@@ -43,6 +43,11 @@ run_required() {
   fi
 }
 
+# These guests explicitly enable inet_diag, unlike arbitrary vendor kernels.
+# Exercise real notifications and cookie ownership even on restricted profiles.
+run_required .kernel-tests/core.test '^(TestUDPDestroyReaderIntegration|TestReclaimDestroyedUDPSocketIntegration)$'
+run_required .kernel-tests/runtime.test '^TestUDPDestroyScheduler.*$'
+
 case "$(uname -r)" in
   4.19.*)
     export SING_EBPF_KERNEL_PROFILE=legacy419

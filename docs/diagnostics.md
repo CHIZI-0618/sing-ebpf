@@ -120,6 +120,18 @@ Keep loss sources separate:
   entries reclaimed, skipped passes with the last skip reason, failures, whether occupancy
   pressure is active, and how often it was entered.
 
+The scheduler also reports cumulative namespace checks, dump attempts, cookies
+collected and elapsed namespace/dump time. Failed and skipped passes retain
+their partial work counters. `ReclaimBackend` distinguishes `cgroup_release`,
+`socket_diag` and the opt-in `sock_diag_destroy` experiment; it does not infer a
+backend from a helper probe. `ReconcileIntervalNS` reports the active watchdog
+interval and becomes zero after stop. In the release-ring path this interval
+samples notification loss, rather than triggering an unconditional scan.
+Destroy-reader fallback reason, events, targeted reclaims, loss incidents,
+queue overflows and reader failures are separate from release-ring metrics.
+See [UDP reclaim measurements](design/udp-reclaim-measurements.md) for scope,
+limitations and the default-off decision.
+
 `KernelEventDropsKnown` is false before a successful watchdog sample and after
 a failed read. A cached number without that flag is not a current measurement.
 Historical loss does not establish a current recovery failure. Pressure clears
