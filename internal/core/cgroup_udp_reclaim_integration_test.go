@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 	"unsafe"
 
 	CiliumEBPF "github.com/cilium/ebpf"
@@ -183,6 +184,60 @@ func assertTestMapEntry[K any](t *testing.T, m *CiliumEBPF.Map, key K, present b
 	if !present && !errors.Is(err, CiliumEBPF.ErrKeyNotExist) {
 		t.Fatalf("%s retained: %v", name, err)
 	}
+}
+
+func TestReclaimDestroyedUDPSocketIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "reclaim positively identified destroyed UDP sockets")
+	maps := newUDPReclaimTestBackend(t, false)
+	key := testUDPReclaimKey(t, 42001)
+	oldCookie := closedTestUDPSocketCookie(t)
+	live, newCookie := openTestUDPSocket(t, "udp4", "127.0.0.1:0")
+	defer live.Close()
+	// A queued old event must not remove a replacement socket's tuple state.
+	maps.publishToken(t, key, oldCookie)
+	maps.publishConnected(t, key, newCookie)
+	if reclaimed, err := maps.backend.ReclaimDestroyedUDPSocket(oldCookie); err != nil || !reclaimed {
+		t.Fatalf("old token reclaim: %v %v", reclaimed, err)
+	}
+	assertTestMapEntry(t, maps.token, newCookie, true, "new token")
+	assertTestMapEntry(t, maps.reverse, key, true, "new reverse owner")
+	assertTestMapEntry(t, maps.redirect, key, true, "new redirect")
+	assertTestMapEntry(t, maps.recovery, key, false, "old recovery")
+	if reclaimed, err := maps.backend.ReclaimDestroyedUDPSocket(oldCookie); err != nil || reclaimed {
+		t.Fatalf("duplicate notification: %v %v", reclaimed, err)
+	}
+
+	// Verified positive evidence also works for an IPv6 cookie without any
+	// absence-based namespace inspection. Retain recovery for queued packets.
+	ipv6, cookie := openTestUDPSocket(t, "udp6", "[::1]:0")
+	reader, err := newUDPDestroyReader(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err = reader.file.SetReadDeadline(time.Now().Add(socketDiagDumpTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	maps.publishConnected(t, key, cookie)
+	if err = ipv6.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		got, readErr := reader.Read()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if got == cookie {
+			break
+		}
+	}
+	if reclaimed, reclaimErr := maps.backend.ReclaimDestroyedUDPSocket(cookie); reclaimErr != nil || !reclaimed {
+		t.Fatalf("destroyed socket reclaim: %v %v", reclaimed, reclaimErr)
+	}
+	assertTestMapEntry(t, maps.token, cookie, false, "destroyed token")
+	assertTestMapEntry(t, maps.reverse, key, false, "destroyed reverse owner")
+	assertTestMapEntry(t, maps.redirect, key, false, "destroyed redirect")
+	assertTestMapEntry(t, maps.recovery, key, true, "queued packet recovery")
 }
 
 func TestReclaimReleasedUDPSocketsIntegration(t *testing.T) {

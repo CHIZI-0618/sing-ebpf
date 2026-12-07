@@ -26,13 +26,28 @@ const (
 )
 
 func collectLiveUDPSocketCookies(live map[uint64]struct{}) (string, error) {
+	return collectLiveUDPSocketCookiesMeasured(live, &UDPSocketLivenessWork{})
+}
+
+// UDPSocketLivenessWork reports maintenance work, never packet-path activity.
+type UDPSocketLivenessWork struct {
+	NamespaceChecks uint32
+	Dumps           uint32
+	Cookies         uint32
+	NamespaceTime   time.Duration
+	DumpTime        time.Duration
+}
+
+func collectLiveUDPSocketCookiesMeasured(live map[uint64]struct{}, work *UDPSocketLivenessWork) (string, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	started := time.Now()
 	var reference unix.Stat_t
 	if err := unix.Stat("/proc/self/task/"+strconv.Itoa(unix.Gettid())+"/ns/net", &reference); err != nil {
 		return "", E.Cause(err, "inspect current network namespace")
 	}
-	foreign, err := foreignNetworkNamespaceInUse("/proc", reference)
+	foreign, err := inspectNetworkNamespaces("/proc", reference, &work.NamespaceChecks)
+	work.NamespaceTime = time.Since(started)
 	if err != nil {
 		return "", err
 	}
@@ -40,7 +55,11 @@ func collectLiveUDPSocketCookies(live map[uint64]struct{}) (string, error) {
 		return UDPSocketReclaimForeignNamespace, nil
 	}
 	clear(live)
+	started = time.Now()
+	work.Dumps++
 	err = dumpLiveUDPSocketCookies(live)
+	work.DumpTime = time.Since(started)
+	work.Cookies = uint32(len(live))
 	if udpSocketDiagUnavailable(err) {
 		return UDPSocketReclaimDiagUnavailable, nil
 	}
@@ -52,6 +71,11 @@ func udpSocketDiagUnavailable(err error) bool {
 }
 
 func foreignNetworkNamespaceInUse(procRoot string, reference unix.Stat_t) (bool, error) {
+	var checks uint32
+	return inspectNetworkNamespaces(procRoot, reference, &checks)
+}
+
+func inspectNetworkNamespaces(procRoot string, reference unix.Stat_t, checks *uint32) (bool, error) {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
 		return false, E.Cause(err, "enumerate processes")
@@ -61,6 +85,7 @@ func foreignNetworkNamespaceInUse(procRoot string, reference unix.Stat_t) (bool,
 			continue
 		}
 		var namespace unix.Stat_t
+		*checks += 1
 		err = unix.Stat(filepath.Join(procRoot, entry.Name(), "ns", "net"), &namespace)
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESRCH) {
 			continue

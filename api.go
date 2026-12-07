@@ -72,6 +72,8 @@ type (
 	UDPReleaseEvent                = core.UDPReleaseEvent
 	UDPRecoverySweepResult         = core.UDPRecoverySweepResult
 	UDPSocketReclaimResult         = core.UDPSocketReclaimResult
+	UDPSocketLivenessWork          = core.UDPSocketLivenessWork
+	UDPDestroyReader               = core.UDPDestroyReader
 )
 
 const (

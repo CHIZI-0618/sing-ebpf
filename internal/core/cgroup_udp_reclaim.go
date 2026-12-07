@@ -24,6 +24,7 @@ type UDPSocketReclaimResult struct {
 	Complete   bool
 	Skipped    string
 	Usage      MapUsage
+	Liveness   UDPSocketLivenessWork
 }
 
 type udpReclaimCandidate struct {
@@ -31,8 +32,46 @@ type udpReclaimCandidate struct {
 	cookie uint64
 }
 
+// ReclaimDestroyedUDPSocket uses positive kernel destruction evidence to reclaim
+// cookie-indexed UDP state without a namespace scan or socket dump. Cookies not
+// present in the token index are ignored; unconnected flows and orphan redirect
+// entries still require the periodic liveness reconciliation. The caller must
+// obtain cookies from a verified kernel notification source, never from peers.
+func (b *CgroupBackend) ReclaimDestroyedUDPSocket(cookie uint64) (bool, error) {
+	if b == nil {
+		return false, errBackendClosed
+	}
+	if cookie == 0 || cookie == ^uint64(0) {
+		return false, unix.EINVAL
+	}
+	b.recovery.access.Lock()
+	defer b.recovery.access.Unlock()
+	b.access.RLock()
+	defer b.access.RUnlock()
+	if b.runtime == nil {
+		return false, errBackendClosed
+	}
+	if cgroupUDPCleanupModeLocked(b.runtime) != cgroupUDPCleanupLRUFallback {
+		return false, unix.EOPNOTSUPP
+	}
+	var key listenerLookupKey
+	err := lookupMap(b.runtime.udp_token_map_fd, unsafe.Pointer(&cookie), unsafe.Pointer(&key))
+	if errors.Is(err, unix.ENOENT) {
+		return false, nil
+	}
+	if err != nil {
+		return false, E.Cause(err, "lookup destroyed UDP socket token")
+	}
+	return b.reclaimReleasedUDPSocketLocked(key, cookie)
+}
+
 func (b *CgroupBackend) ReclaimReleasedUDPSockets(budget uint32) (UDPSocketReclaimResult, error) {
-	return b.reclaimReleasedUDPSockets(budget, collectLiveUDPSocketCookies)
+	var work UDPSocketLivenessWork
+	result, err := b.reclaimReleasedUDPSockets(budget, func(live map[uint64]struct{}) (string, error) {
+		return collectLiveUDPSocketCookiesMeasured(live, &work)
+	})
+	result.Liveness = work
+	return result, err
 }
 
 func (b *CgroupBackend) reclaimReleasedUDPSockets(
