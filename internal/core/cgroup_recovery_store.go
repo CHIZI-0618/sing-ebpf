@@ -21,6 +21,9 @@ type cgroupRecoveryStore struct {
 	redirectReclaimed   uint32
 	tokenReclaimed      uint32
 	reclaimDuplicates   uint32
+	redirectScanDone    bool
+	tokenScanDone       bool
+	redirectScanUsage   MapUsage
 }
 
 func (s *cgroupRecoveryStore) reset() {
@@ -38,6 +41,9 @@ func (s *cgroupRecoveryStore) reset() {
 	s.redirectReclaimed = 0
 	s.tokenReclaimed = 0
 	s.reclaimDuplicates = 0
+	s.redirectScanDone = false
+	s.tokenScanDone = false
+	s.redirectScanUsage = MapUsage{}
 }
 
 func (s *cgroupRecoveryStore) beginReclaimCandidates() {
@@ -63,15 +69,16 @@ func (s *cgroupRecoveryStore) addReclaimCandidate(candidate udpReclaimCandidate)
 }
 
 func (s *cgroupRecoveryStore) finishReclaimTraversal(redirectScan, tokenScan mapScanResult, capacity uint32) MapUsage {
-	var usage MapUsage
 	if redirectScan.Complete {
-		usage = MapUsage{Entries: redirectScan.Entries - min(redirectScan.Entries, s.redirectReclaimed), Capacity: capacity}
+		s.redirectScanUsage = MapUsage{Entries: redirectScan.Entries - min(redirectScan.Entries, s.redirectReclaimed), Capacity: capacity}
 		s.redirectReclaimed = 0
 	}
 	if tokenScan.Complete {
 		entries := tokenScan.Entries - min(tokenScan.Entries, s.tokenReclaimed)
-		usage = MapUsage{Entries: max(usage.Entries, entries), Capacity: capacity}
+		usage := MapUsage{Entries: max(s.redirectScanUsage.Entries, entries), Capacity: capacity}
 		s.tokenReclaimed = 0
+		s.redirectScanUsage = MapUsage{}
+		return usage
 	}
-	return usage
+	return MapUsage{}
 }

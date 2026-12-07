@@ -63,16 +63,20 @@ func (b *CgroupBackend) reclaimReleasedUDPSockets(
 	store := &b.recovery
 	store.beginReclaimCandidates()
 	capacity := b.mapCapacity.UDPRedirect
-	redirectScan, err := store.redirectScratch.scan(redirectMap, capacity, budget,
-		func(key listenerLookupKey, value originalDestinationValue) {
-			store.addReclaimCandidate(udpReclaimCandidate{key: key, cookie: value.SocketCookie})
-		})
-	if err != nil {
-		return UDPSocketReclaimResult{}, E.Cause(err, "scan UDP redirect state")
+	var redirectScan mapScanResult
+	if !store.redirectScanDone {
+		redirectScan, err = store.redirectScratch.scan(redirectMap, capacity, budget,
+			func(key listenerLookupKey, value originalDestinationValue) {
+				store.addReclaimCandidate(udpReclaimCandidate{key: key, cookie: value.SocketCookie})
+			})
+		if err != nil {
+			return UDPSocketReclaimResult{}, E.Cause(err, "scan UDP redirect state")
+		}
+		store.redirectScanDone = redirectScan.Complete
 	}
 	var tokenScan mapScanResult
 	remaining := budget - min(budget, redirectScan.Scanned)
-	if remaining > 0 {
+	if remaining > 0 && !store.tokenScanDone {
 		tokenScan, err = store.tokenScratch.scan(tokenMap, capacity, remaining,
 			func(cookie uint64, key listenerLookupKey) {
 				store.addReclaimCandidate(udpReclaimCandidate{key: key, cookie: cookie})
@@ -80,6 +84,7 @@ func (b *CgroupBackend) reclaimReleasedUDPSockets(
 		if err != nil {
 			return UDPSocketReclaimResult{}, E.Cause(err, "scan UDP token state")
 		}
+		store.tokenScanDone = tokenScan.Complete
 	}
 	if redirectScan.Restarted {
 		store.redirectReclaimed = 0
@@ -93,7 +98,13 @@ func (b *CgroupBackend) reclaimReleasedUDPSockets(
 	result = UDPSocketReclaimResult{
 		Scanned:    redirectScan.Scanned + tokenScan.Scanned,
 		Duplicates: store.reclaimDuplicates,
-		Complete:   redirectScan.Complete && tokenScan.Complete,
+		Complete:   store.redirectScanDone && store.tokenScanDone,
+	}
+	// Retain completed phases across calls. Restarting the redirect scan on
+	// every call could otherwise starve token entries when it fills the budget.
+	if result.Complete {
+		store.redirectScanDone = false
+		store.tokenScanDone = false
 	}
 	if len(store.reclaimCandidates) == 0 {
 		return result, nil

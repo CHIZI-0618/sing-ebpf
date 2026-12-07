@@ -43,7 +43,24 @@ func TestFinishReclaimTraversalReportsUsage(t *testing.T) {
 	}
 	store.redirectReclaimed = 5
 	usage = store.finishReclaimTraversal(mapScanResult{Entries: 2, Complete: true}, mapScanResult{}, 64)
+	if usage != (MapUsage{}) {
+		t.Fatalf("redirect-only traversal usage = %+v", usage)
+	}
+	usage = store.finishReclaimTraversal(mapScanResult{}, mapScanResult{Complete: true}, 64)
 	if usage != (MapUsage{Capacity: 64}) {
 		t.Fatalf("over-counted reclaim usage = %+v", usage)
+	}
+}
+
+func TestFinishReclaimTraversalWaitsForBothMaps(t *testing.T) {
+	var store cgroupRecoveryStore
+	store.redirectReclaimed = 3
+	if usage := store.finishReclaimTraversal(mapScanResult{Entries: 10, Complete: true}, mapScanResult{}, 64); usage != (MapUsage{}) {
+		t.Fatalf("partial traversal yielded pressure sample: %+v", usage)
+	}
+	store.tokenReclaimed = 1
+	usage := store.finishReclaimTraversal(mapScanResult{}, mapScanResult{Entries: 5, Complete: true}, 64)
+	if usage != (MapUsage{Entries: 7, Capacity: 64}) {
+		t.Fatalf("cross-call traversal usage = %+v", usage)
 	}
 }

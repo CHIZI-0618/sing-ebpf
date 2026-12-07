@@ -4,6 +4,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"testing"
@@ -265,5 +266,70 @@ func TestReclaimReleasedUDPSocketsSkipsUnverifiedLiveness(t *testing.T) {
 	})
 	if err != nil || !result.Complete || result.Skipped != UDPSocketReclaimNotRequired {
 		t.Fatalf("socket-release result=%+v err=%v", result, err)
+	}
+}
+
+func TestReclaimReleasedUDPSocketsBudgetProgressIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "bounded UDP reclaim progress across both maps")
+	for _, fallback := range []bool{false, true} {
+		for _, budget := range []uint32{1, 2, 5} {
+			t.Run(fmt.Sprintf("fallback=%v/budget=%d", fallback, budget), func(t *testing.T) {
+				maps := newUDPReclaimTestBackend(t, false)
+				if fallback {
+					maps.backend.recovery.redirectScratch.lookupSupport.mode.Store(mapBatchUnsupported)
+					maps.backend.recovery.tokenScratch.lookupSupport.mode.Store(mapBatchUnsupported)
+				}
+				for i := range 12 {
+					maps.publishConnected(t, testUDPReclaimKey(t, uint16(42000+i)), uint64(i+1))
+				}
+				orphanKey := testUDPReclaimKey(t, 43000)
+				maps.publishToken(t, orphanKey, 100)
+				var total uint32
+				for pass := range 128 {
+					result, err := maps.backend.reclaimReleasedUDPSockets(budget, func(live map[uint64]struct{}) (string, error) {
+						clear(live)
+						for cookie := uint64(1); cookie <= 12; cookie++ {
+							live[cookie] = struct{}{}
+						}
+						return "", nil
+					})
+					if err != nil || result.Scanned > budget {
+						t.Fatalf("pass %d result=%+v err=%v", pass, result, err)
+					}
+					total += result.Reclaimed
+					if result.Complete {
+						if total != 1 || result.Usage.Capacity != 64 || result.Usage.Entries < 12 {
+							t.Fatalf("complete traversal reclaimed=%d result=%+v", total, result)
+						}
+						assertTestMapEntry(t, maps.token, uint64(100), false, "orphan token")
+						assertTestMapEntry(t, maps.reverse, orphanKey, false, "orphan reverse")
+						return
+					}
+				}
+				t.Fatal("token phase starved behind live redirect entries")
+			})
+		}
+	}
+}
+
+func TestReclaimReleasedUDPSocketsRetainsNewOwnerIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "UDP token reuse during liveness collection")
+	maps := newUDPReclaimTestBackend(t, false)
+	key := testUDPReclaimKey(t, 44000)
+	maps.publishConnected(t, key, 7)
+	result, err := maps.backend.reclaimReleasedUDPSockets(64, func(live map[uint64]struct{}) (string, error) {
+		clear(live)
+		maps.publishConnected(t, key, 8)
+		return "", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTestMapEntry(t, maps.redirect, key, true, "new owner redirect")
+	assertTestMapEntry(t, maps.token, uint64(8), true, "new owner token")
+	assertTestMapEntry(t, maps.reverse, key, true, "new owner reverse")
+	assertTestMapEntry(t, maps.recovery, key, false, "stale owner recovery")
+	if result.Duplicates != 1 {
+		t.Fatalf("duplicate candidates = %d, want 1", result.Duplicates)
 	}
 }
