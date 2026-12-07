@@ -154,6 +154,12 @@ func InspectMapOccupancy() MapOccupancyReport {
 	defer cancel()
 	budget := newMapInspectionBudget(ctx)
 	report := MapOccupancyReport{Status: "pass", Maps: make([]MapOccupancy, 0)}
+	type observedMap struct {
+		id   CiliumEBPF.MapID
+		info *CiliumEBPF.MapInfo
+	}
+	var observed []observedMap
+	var countIDs []CiliumEBPF.MapID
 	var id CiliumEBPF.MapID
 	for {
 		if err := ctx.Err(); err != nil {
@@ -180,7 +186,25 @@ func InspectMapOccupancy() MapOccupancyReport {
 			_ = m.Close()
 			continue
 		}
-		report.Maps = append(report.Maps, inspectMapOccupancyBudget(m, id, info, mapMetadata{}, budget))
+		_ = m.Close()
+		observed = append(observed, observedMap{id: id, info: info})
+		if kernelCountSupported(info.Type) {
+			countIDs = append(countIDs, id)
+		}
+	}
+	if report.Error == "" {
+		var err error
+		budget.kernelCounts, err = readKernelMapCounts(ctx, countIDs)
+		if err != nil {
+			budget.counterFallback = "kernel_count_unavailable"
+		}
+	}
+	for _, item := range observed {
+		m, err := CiliumEBPF.NewMapFromID(item.id)
+		if err != nil {
+			continue
+		}
+		report.Maps = append(report.Maps, inspectMapOccupancyBudget(m, item.id, item.info, mapMetadata{}, budget))
 		_ = m.Close()
 	}
 	sort.Slice(report.Maps, func(i, j int) bool { return report.Maps[i].Name < report.Maps[j].Name })

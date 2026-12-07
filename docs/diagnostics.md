@@ -94,7 +94,8 @@ operations, not by interrupting a syscall. Only completed traversal yields
 `exact_scan`; partial results cannot establish occupancy percentages or recovery.
 Concurrent publication/removal means enumeration is not an atomic snapshot.
 
-The standalone host-wide inspector uses the `sb_` name convention, has no
+The standalone host-wide inspector uses the same counter-first collection for
+HASH and LRU_HASH maps. It uses the `sb_` name convention, has no
 inbound ownership proof and can include another process. Its unknown semantic
 classification must not be attributed to a particular inbound.
 

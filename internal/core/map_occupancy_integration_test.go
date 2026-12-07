@@ -127,7 +127,8 @@ func TestInspectMapOccupancyCountsKeys(t *testing.T) {
 				if item.ID != id {
 					continue
 				}
-				if !item.Supported || item.Error != "" || item.Entries != entries || item.Category != MapCategoryUnknown || item.Pressure != "unknown" {
+				if !item.Supported || item.Error != "" || item.Entries != entries || item.Category != MapCategoryUnknown || item.Pressure != "unknown" ||
+					(item.OccupancyMode != "kernel_count" && item.OccupancyMode != "exact_scan") {
 					t.Fatalf("occupancy = %+v, want %d entries without error", item, entries)
 				}
 				return
