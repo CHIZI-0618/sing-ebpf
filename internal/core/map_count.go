@@ -31,6 +31,7 @@ func readKernelMapCounts(ctx context.Context, ids []CiliumEBPF.MapID) (map[Ciliu
 		return nil, err
 	}
 	spec.Maps["count_requests"].Name = "sb_count_req"
+	spec.Programs["sing_ebpf_map_count"].Name = "sb_map_count"
 	objects, err := CiliumEBPF.NewCollection(spec)
 	if err != nil {
 		return nil, err
@@ -64,6 +65,10 @@ func readKernelMapCounts(ctx context.Context, ids []CiliumEBPF.MapID) (map[Ciliu
 		return nil, err
 	}
 	return decodeKernelMapCounts(data, requested)
+}
+
+func kernelCountSupported(typ CiliumEBPF.MapType) bool {
+	return typ == CiliumEBPF.Hash || typ == CiliumEBPF.LRUHash
 }
 
 func decodeKernelMapCounts(data []byte, requested map[CiliumEBPF.MapID]bool) (map[CiliumEBPF.MapID]uint32, error) {

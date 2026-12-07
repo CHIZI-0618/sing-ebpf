@@ -10,6 +10,7 @@ struct seq_file;
 struct bpf_map {
     __u32 id;
     __u32 max_entries;
+    __s64 *elem_count;
 } __attribute__((preserve_access_index));
 struct bpf_iter_meta {
     struct seq_file *seq;
@@ -35,7 +36,7 @@ int sing_ebpf_map_count(struct bpf_iter__bpf_map *ctx) {
     struct bpf_map *map = ctx->map;
     if (map == 0) return 0;
     __u32 id = map->id;
-    if (lookup_count_request(&count_requests, &id) == 0) return 0;
+    if (lookup_count_request(&count_requests, &id) == 0 || map->elem_count == 0) return 0;
     struct {
         __u32 id;
         __u32 capacity;

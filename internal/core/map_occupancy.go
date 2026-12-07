@@ -217,8 +217,11 @@ func inspectMapOccupancyBudget(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *Cil
 		item.Pressure = mapPressure(metadata, item.Entries, item.MaxEntries, false)
 		return item
 	}
-	if metadata.valueKind != mapValueSocketMetadata {
+	if kernelCountSupported(info.Type) && metadata.valueKind != mapValueSocketMetadata {
 		item.ObservationFallback = budget.counterFallback
+		if kernelCountSupported(info.Type) && budget.counterFallback == "" && id != 0 {
+			item.ObservationFallback = "kernel_count_missing"
+		}
 	}
 	var err error
 	item.Entries, item.EntryBreakdown, err = inspectMapEntriesBudget(m, info.KeySize, info.MaxEntries, metadata.valueKind, budget)

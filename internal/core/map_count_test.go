@@ -46,7 +46,15 @@ func TestMapOccupancyUsesKernelCountWithoutEnumeration(t *testing.T) {
 	}
 	// Missing records remain observable failures, never a healthy zero.
 	item = inspectMapOccupancyBudget(nil, 43, info, metadata, budget)
-	if item.Error == "" || item.Pressure != "unavailable" {
+	if item.Error == "" || item.Pressure != "unavailable" || item.ObservationFallback != "kernel_count_missing" {
 		t.Fatalf("missing record: %+v", item)
+	}
+}
+
+func TestKernelMapCounterSupportedTypes(t *testing.T) {
+	for _, typ := range []CiliumEBPF.MapType{CiliumEBPF.Hash, CiliumEBPF.LRUHash, CiliumEBPF.LPMTrie, CiliumEBPF.Array, CiliumEBPF.SockMap, CiliumEBPF.SkStorage} {
+		if got, want := kernelCountSupported(typ), typ == CiliumEBPF.Hash || typ == CiliumEBPF.LRUHash; got != want {
+			t.Fatalf("%s counter support = %v, want %v", typ, got, want)
+		}
 	}
 }

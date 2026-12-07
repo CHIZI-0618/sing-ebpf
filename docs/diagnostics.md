@@ -79,12 +79,15 @@ break down self, policy and combined flags during deep enumeration.
 
 `InspectRuntimeResourcesContext` uses owned IDs, propagates cancellation, and
 shares a two-second deadline and 262,144-entry work budget across the maps.
-For ordinary enumerable maps it first attempts an on-demand BTF iterator using
+For HASH and LRU_HASH maps it first attempts an on-demand BTF iterator using
 `bpf_map_sum_elem_count`. Successful observations report `kernel_count`; the
 kernel's per-CPU sum is approximate during concurrent churn and is clamped to
 the map capacity. This object is separate from the BTF-free packet objects.
 Missing BTF, kfunc support or permissions reports `kernel_count_unavailable`
-in `observation_fallback` and retains bounded enumeration. Shared socket
+in `observation_fallback` and retains bounded enumeration. A missing counter
+reports `kernel_count_missing`, rather than a healthy empty map. Maps without
+kernel element accounting, including LPM tries, retain bounded enumeration.
+Shared socket
 metadata still enumerates values when its semantic breakdown is needed.
 Batch traversal has a bounded per-key fallback. Limits are checked between
 operations, not by interrupting a syscall. Only completed traversal yields
