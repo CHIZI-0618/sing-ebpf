@@ -242,6 +242,7 @@ func verifierErrorStage(err error) string {
 type programSelection struct {
 	section           string
 	kernelProgramName string
+	attachType        CiliumEBPF.AttachType
 }
 
 type mapSpecOverride struct {
@@ -393,6 +394,9 @@ func loadObjectProgramsWithOptions(
 			return nil, E.New("eBPF program section has unknown type: ", program.SectionName)
 		}
 		program.Name = selections[index].kernelProgramName
+		if attach := selections[index].attachType; attach != CiliumEBPF.AttachNone {
+			program.AttachType = attach
+		}
 		programSymbols[index] = symbol
 	}
 	for index, symbol := range programSymbols {

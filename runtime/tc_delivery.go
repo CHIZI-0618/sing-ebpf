@@ -99,7 +99,7 @@ func setTCSysctl(path, value string) (bool, error) {
 }
 
 func (d *tcDeliveryLink) IsClosed() bool {
-	return d == nil || d.filter == nil && d.returnFilter == nil && d.udpLookupLink == nil && d.redirect == nil && d.delivery == nil
+	return d == nil || d.filter == nil && d.returnFilter == nil && d.deliveryHook == nil && d.returnHook == nil && len(d.netkitPrograms) == 0 && d.udpLookupLink == nil && d.redirect == nil && d.delivery == nil
 }
 
 func (d *tcDeliveryLink) Close() error {

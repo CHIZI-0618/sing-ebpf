@@ -32,7 +32,8 @@ runtime transition do not count as attempted fallbacks. Batch and TCP consume
 commands can remain unverified until their first actual operation.
 
 Read TCX/clsact and Ethernet/raw-IP evidence per attachment. Read netkit/veth
-from delivery selection. Do not infer either from a kernel version or configured
+from `delivery_link` selection and native netkit/TCX/clsact from `delivery_hook`.
+Do not infer either from a kernel version or configured
 priority. Snapshots copy state rather than reprobe or enumerate packet state.
 
 ## Self-bypass

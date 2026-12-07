@@ -91,8 +91,13 @@ namespace is mandatory; there is no silent host-listener fallback.
 The delivery transaction first attempts L2 netkit, available upstream since
 Linux 6.7 with `CONFIG_NETKIT`. A rejected create or subsequent setup operation
 rolls back the candidate and retries with veth. Diagnostics identify the actual
-link and fallback. Both currently use TC ingress programs; netkit selection is
-not proof of native netkit hooks or a measured performance gain.
+link and hook separately. Netkit first attempts native primary/peer hooks,
+loading the existing packet logic with the corresponding expected attach types.
+Both links attach through the host end: primary delivers to the private peer,
+peer handles replies. A rejected load or attachment closes the partial links
+and programs before trying TCX ingress, then clsact ingress. Veth uses the same
+TCX/clsact fallback. A failed setup of that chain rolls back the pair before
+trying veth. Link selection alone is not evidence of a measured performance gain.
 
 Veth ends get explicit locally administered MAC addresses. If udev manages the
 host namespace, setup waits up to three seconds for host-end processing before

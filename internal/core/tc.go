@@ -1233,6 +1233,45 @@ func (b *TCBackend) UDPSKLookupProgram() *CiliumEBPF.Program {
 }
 func (b *TCBackend) IsolatedReturnProgramFD() int { return b.programFD(tcProgramIsolatedReturn) }
 
+// LoadNetkitDeliveryPrograms borrows the runtime maps and returns caller-owned
+// programs. Native hooks run on transmit: primary delivers to the private peer,
+// peer returns to the host. They share the TC packet logic and action ABI.
+func (b *TCBackend) LoadNetkitDeliveryPrograms(skLookup bool) ([]*CiliumEBPF.Program, error) {
+	b.access.Lock()
+	defer b.access.Unlock()
+	if err := b.requireUsableLocked(); err != nil {
+		return nil, err
+	}
+	section := "classifier/isolated_delivery"
+	if skLookup {
+		section += "_sk_lookup"
+	}
+	if b.control.Flags&tcFlagTCP == 0 {
+		section += "_udp"
+	} else if !skLookup && !b.tcpListenerMap {
+		section += "_legacy"
+	}
+	load := loadTC
+	if b.selfStorageActive {
+		load = loadTCStorage
+	}
+	return loadObjectPrograms(load, b.runtime.maps, []programSelection{
+		{section: section, kernelProgramName: "sb_nk_deliver", attachType: CiliumEBPF.AttachNetkitPrimary},
+		{section: "classifier/isolated_return", kernelProgramName: "sb_nk_return", attachType: CiliumEBPF.AttachNetkitPeer},
+	})
+}
+
+func (b *TCBackend) DeliveryIngressProgram(skLookup bool) *CiliumEBPF.Program {
+	if skLookup {
+		return b.program(tcProgramDeliveryIngressSKLookup)
+	}
+	return b.program(tcProgramDeliveryIngress)
+}
+
+func (b *TCBackend) IsolatedReturnProgram() *CiliumEBPF.Program {
+	return b.program(tcProgramIsolatedReturn)
+}
+
 func (b *TCBackend) programFD(index int) int {
 	if b == nil {
 		return -1

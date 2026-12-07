@@ -106,6 +106,10 @@ type tcInterfaceAttachment struct {
 
 type tcDeliveryLink struct {
 	deliverySelection  commonEBPF.BackendSelection
+	hookSelection      commonEBPF.BackendSelection
+	deliveryHook       link.Link
+	returnHook         link.Link
+	netkitPrograms     []*CiliumEBPF.Program
 	udpLookupSelection *commonEBPF.BackendSelection
 	namespace          *TCNamespace
 	returnFilter       *netlink.BpfFilter

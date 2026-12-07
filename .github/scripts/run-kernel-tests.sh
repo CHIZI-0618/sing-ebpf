@@ -37,8 +37,9 @@ case "$(uname -r)" in
     ;;
   6.12.*|6.18.*|7.*)
     export SING_EBPF_TEST_DELIVERY_LINK=netkit
+    export SING_EBPF_TEST_DELIVERY_HOOK=netkit
     run_required .kernel-tests/core.test '^(TestTCPAssignment.*|TestLookupAssignment.*)$'
-    run_required .kernel-tests/runtime.test '^TestTCNetkitSetupFallbackIntegration$'
+    run_required .kernel-tests/runtime.test '^TestTCNetkit(Setup|Hook)FallbackIntegration$'
     run_required .kernel-tests/runtime.test '^TestTCIsolatedRoundTripIntegration$/^raw_ip=/^shared=/^ipv6=/^mptcp=false$'
     result=0
     .kernel-tests/core.test -test.v | tee .kernel-tests/core.log || result=$?

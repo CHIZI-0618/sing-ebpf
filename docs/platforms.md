@@ -41,7 +41,8 @@ priority. Version boundaries describe upstream facilities, not positive probes.
 
 The compatibility workflow pins restricted 4.19.325 and 5.4.290 profiles,
 full-path 5.10.240 and 6.6.110 profiles, and NETKIT-enabled 6.12.121, 6.18.67
-and 7.3.8 profiles. The newer profiles require actual netkit delivery; older
+and 7.3.8 profiles. The newer profiles require actual native netkit delivery and
+exercise partial native-hook failure followed by TCX fallback; older
 ones exercise veth where socket assignment is supported. See
 [Developing](../DEVELOPING.md#compatibility-ci-and-performance-evidence) and the
 workflow/test runner for exact gates. These jobs do not certify all vendor

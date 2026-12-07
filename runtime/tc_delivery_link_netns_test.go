@@ -9,10 +9,67 @@ import (
 	"testing"
 
 	commonEBPF "github.com/CHIZI-0618/sing-ebpf"
+	"github.com/cilium/ebpf/link"
 	"github.com/sagernet/netlink"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestTCNetkitHookFallbackIntegration(t *testing.T) {
+	enterTestNetworkNamespace(t)
+	n, err := NewTCNamespace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	policy, err := commonEBPF.CompileActionPolicy(commonEBPF.ActionPolicy{
+		Local: commonEBPF.ActionScope{Default: commonEBPF.DecisionIntercept},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := commonEBPF.PrepareTC(commonEBPF.TCConfig{
+		ListenerPort: 65530, EnableLocal: true, EnableIPv4: true, EnableTCP: true,
+		EnableUDP: true, Policy: policy, AssignmentCapacity: 32,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	original := attachDeliveryNetkit
+	defer func() { attachDeliveryNetkit = original }()
+	calls := 0
+	attachDeliveryNetkit = func(options link.NetkitOptions) (link.Link, error) {
+		calls++
+		if calls == 2 {
+			return nil, unix.EOPNOTSUPP
+		}
+		return original(options)
+	}
+	d := &tcDataPlane{namespace: n, backend: backend, priority: defaultTCPriority, replyMTU: 1500}
+	owner, err := d.createIsolatedTCDeliveryCandidate("netkit")
+	if owner != nil {
+		defer owner.Close()
+	}
+	if err != nil {
+		if os.Getenv("SING_EBPF_TEST_DELIVERY_LINK") == "netkit" {
+			t.Fatal(err)
+		}
+		t.Skipf("netkit unavailable: %v", err)
+	}
+	if calls != 2 || owner.hookSelection.Selected != "tcx" || len(owner.hookSelection.FallbackAttempts) != 1 || len(owner.netkitPrograms) != 0 {
+		t.Fatalf("calls=%d selection=%+v programs=%d", calls, owner.hookSelection, len(owner.netkitPrograms))
+	}
+	if healthy, err := owner.healthyIsolated(defaultTCPriority); err != nil || !healthy {
+		t.Fatalf("fallback health=%v err=%v", healthy, err)
+	}
+	if err = owner.Close(); err != nil || !owner.IsClosed() {
+		t.Fatalf("close=%v closed=%v", err, owner.IsClosed())
+	}
+	if left := deliveryPairLeftBehind(t); len(left) != 0 {
+		t.Fatalf("fallback leaked links: %v", left)
+	}
+}
 
 // The NETKIT-enabled CI profiles require a real candidate to finish setup,
 // then inject failure before publication. Its filters, SK_LOOKUP link and pair

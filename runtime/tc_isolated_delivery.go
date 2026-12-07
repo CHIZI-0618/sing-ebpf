@@ -138,14 +138,6 @@ func (d *tcDataPlane) createIsolatedTCDeliveryCandidate(kind string) (*tcDeliver
 	if err = netlink.LinkSetUp(owner.redirect); err != nil {
 		return owner, err
 	}
-	if err = ensureTCClsact(owner.redirect); err != nil {
-		return owner, err
-	}
-	owner.returnFilter, err = attachTCFilter(owner.redirect, netlink.HANDLE_MIN_INGRESS,
-		rawTCBackend(d.backend).IsolatedReturnProgramFD(), "sb_tc_return", tcReturnFilterHandle, d.priority)
-	if err != nil {
-		return owner, err
-	}
 	err = n.with(func() error {
 		var err error
 		owner.delivery, err = netlink.LinkByName(peerName)
@@ -158,10 +150,6 @@ func (d *tcDataPlane) createIsolatedTCDeliveryCandidate(kind string) (*tcDeliver
 		if _, err = owner.configureIsolatedPeer(true); err != nil {
 			return err
 		}
-		if err = ensureTCClsact(owner.delivery); err != nil {
-			return err
-		}
-		deliveryProgramFD := rawTCBackend(d.backend).DeliveryIngressProgramFD()
 		lookupProgram := rawTCBackend(d.backend).UDPSKLookupProgram()
 		switch {
 		case !rawTCBackend(d.backend).UDPEnabled():
@@ -180,7 +168,6 @@ func (d *tcDataPlane) createIsolatedTCDeliveryCandidate(kind string) (*tcDeliver
 				owner.udpLookupLink = nil
 				err = nil
 			} else {
-				deliveryProgramFD = rawTCBackend(d.backend).DeliveryIngressSKLookupProgramFD()
 				owner.udpLookupMode = "sk_lookup"
 			}
 		}
@@ -190,12 +177,13 @@ func (d *tcDataPlane) createIsolatedTCDeliveryCandidate(kind string) (*tcDeliver
 		if owner.udpLookupSelection != nil {
 			owner.udpLookupSelection.Verify(owner.udpLookupMode, "attach")
 		}
-		owner.filter, err = attachTCFilter(owner.delivery, netlink.HANDLE_MIN_INGRESS,
-			deliveryProgramFD, "sb_tc_deliver", tcDeliveryFilterHandle, d.priority)
-		return err
+		return nil
 	})
 	if err != nil {
 		return owner, E.Cause(err, "configure TC namespace")
+	}
+	if err = owner.attachIsolatedHooks(d.backend, d.priority); err != nil {
+		return owner, err
 	}
 	mac, valid := tcDeliveryMACAddress(owner.delivery)
 	if !valid {
@@ -388,7 +376,11 @@ func (d *tcDeliveryLink) healthyIsolated(priority uint16) (bool, error) {
 	if mac, valid := tcDeliveryMACAddress(d.delivery); !valid || mac != d.deliveryMAC {
 		return false, nil
 	}
-	live, err = tcFilterAttached(d.redirect, netlink.HANDLE_MIN_INGRESS, "sb_tc_return", tcReturnFilterHandle, priority)
+	if d.hookSelection.Selected == "clsact" {
+		live, err = tcFilterAttached(d.redirect, netlink.HANDLE_MIN_INGRESS, "sb_tc_return", tcReturnFilterHandle, priority)
+	} else {
+		live, err = d.isolatedHooksHealthy()
+	}
 	if err != nil || !live {
 		return false, err
 	}
@@ -398,7 +390,9 @@ func (d *tcDeliveryLink) healthyIsolated(priority uint16) (bool, error) {
 		if err != nil || !live {
 			return err
 		}
-		live, err = tcFilterAttached(d.delivery, netlink.HANDLE_MIN_INGRESS, "sb_tc_deliver", tcDeliveryFilterHandle, priority)
+		if d.hookSelection.Selected == "clsact" {
+			live, err = tcFilterAttached(d.delivery, netlink.HANDLE_MIN_INGRESS, "sb_tc_deliver", tcDeliveryFilterHandle, priority)
+		}
 		return err
 	})
 	if err == nil && d.udpLookupLink != nil {
@@ -420,6 +414,11 @@ func (d *tcDeliveryLink) repairIsolated(backend *commonEBPF.TCBackend, priority 
 			return false, true, nil
 		}
 	}
+	if d.hookSelection.Selected != "clsact" {
+		if healthy, hookErr := d.isolatedHooksHealthy(); hookErr != nil || !healthy {
+			return false, true, hookErr
+		}
+	}
 	changed := false
 	// Anything that changes the private end's address after creation leaves
 	// the backend addressing frames to a MAC the interface no longer accepts.
@@ -439,6 +438,14 @@ func (d *tcDeliveryLink) repairIsolated(backend *commonEBPF.TCBackend, priority 
 			return false, false, err
 		}
 		changed = true
+	}
+	if d.hookSelection.Selected != "clsact" {
+		err = d.namespace.with(func() error {
+			healthy, err := d.configureIsolatedPeer(true)
+			changed = changed || !healthy
+			return err
+		})
+		return changed, false, err
 	}
 	repairFilter := func(link netlink.Link, name string, handle uint16, fd int, target **netlink.BpfFilter) error {
 		attached, err := tcFilterAttached(link, netlink.HANDLE_MIN_INGRESS, name, handle, priority)
@@ -473,6 +480,9 @@ func (d *tcDeliveryLink) repairIsolated(backend *commonEBPF.TCBackend, priority 
 }
 
 func (d *tcDeliveryLink) closeIsolated() error {
+	if err := d.closeDeliveryHooks(); err != nil {
+		return err
+	}
 	if err := detachTCFilterOwned(&d.returnFilter); err != nil {
 		return err
 	}

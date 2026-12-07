@@ -241,6 +241,10 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if want := os.Getenv("SING_EBPF_TEST_DELIVERY_LINK"); want != "" && selection != want {
 		t.Fatalf("delivery selection=%+v, want %s", d.delivery.deliverySelection, want)
 	}
+	if want := os.Getenv("SING_EBPF_TEST_DELIVERY_HOOK"); want != "" && d.delivery.hookSelection.Selected != want {
+		t.Fatalf("delivery hook=%+v, want %s", d.delivery.hookSelection, want)
+	}
+	t.Logf("delivery hook=%+v", d.delivery.hookSelection)
 	t.Logf("UDP listener=%s sk_lookup_ready=%v delivery_mode=%s fallback=%s", backend.UDPListenerLookupMode(), skLookupReady, d.delivery.udpLookupMode, d.delivery.udpLookupFallback)
 	if err = backend.Enable(); err != nil {
 		t.Fatal(err)
@@ -456,9 +460,17 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		case "mtu":
 			err = netlink.LinkSetMTU(host, 1280)
 		case "return_filter":
-			err = netlink.FilterDel(d.delivery.returnFilter)
+			if d.delivery.returnHook != nil {
+				err = d.delivery.returnHook.Close()
+			} else {
+				err = netlink.FilterDel(d.delivery.returnFilter)
+			}
 		case "delivery_filter":
-			err = n.with(func() error { return netlink.FilterDel(d.delivery.filter) })
+			if d.delivery.deliveryHook != nil {
+				err = d.delivery.deliveryHook.Close()
+			} else {
+				err = n.with(func() error { return netlink.FilterDel(d.delivery.filter) })
+			}
 		case "delivery_mac":
 			// The backend must follow a changed private-end address, or every
 			// redirected frame is dropped as PACKET_OTHERHOST.
