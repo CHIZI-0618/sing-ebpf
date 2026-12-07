@@ -652,3 +652,91 @@ func isolatedTimeWaitSockets(t *testing.T, n *TCNamespace, clientPort int) int {
 	}
 	return count
 }
+
+func TestTCIsolatedTCPOnlyOmitsUDPDeliveryDiagnosticsIntegration(t *testing.T) {
+	enterTestNetworkNamespace(t)
+	veth := &netlink.Veth{
+		LinkAttrs: netlink.LinkAttrs{Name: "sbtcp0"},
+		PeerName:  "sbtcp1",
+	}
+	if err := netlink.LinkAdd(veth); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = netlink.LinkDel(veth) }()
+	host, err := netlink.LinkByName("sbtcp0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = netlink.LinkSetUp(host); err != nil {
+		t.Fatal(err)
+	}
+	n, err := NewTCNamespace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	config := isolatedTestListenConfig(false)
+	var tcp net.Listener
+	var port int
+	err = n.with(func() error {
+		var listenErr error
+		tcp, listenErr = config.Listen(context.Background(), "tcp4", ":0")
+		if listenErr != nil {
+			return listenErr
+		}
+		port = tcp.Addr().(*net.TCPAddr).Port
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	policy, err := commonEBPF.CompileActionPolicy(commonEBPF.ActionPolicy{
+		Local: commonEBPF.ActionScope{Default: commonEBPF.DecisionIntercept},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := commonEBPF.PrepareTC(commonEBPF.TCConfig{
+		ListenerPort:       uint16(port),
+		EnableLocal:        true,
+		EnableIPv4:         true,
+		EnableTCP:          true,
+		EnableUDP:          false,
+		Policy:             policy,
+		AssignmentCapacity: 64,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	raw, _ := tcp.(*net.TCPListener).SyscallConn()
+	var registerErr error
+	if err = raw.Control(func(fd uintptr) {
+		registerErr = backend.RegisterTCPListener(false, int(fd))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if registerErr != nil {
+		t.Fatal(registerErr)
+	}
+	if mode := backend.UDPListenerLookupMode(); mode != "" {
+		t.Fatalf("TCP-only backend UDPListenerLookupMode = %q, want empty", mode)
+	}
+	d, err := startTCDataPlane(backend, false, host.Attrs().Name, nil, nil, false, 2, n)
+	if d != nil {
+		defer d.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagnostics := d.TCDiagnostics()
+	if diagnostics.UDPListenerLookupMode != "" {
+		t.Fatalf("TCP-only TCDiagnostics UDPListenerLookupMode = %q, want empty", diagnostics.UDPListenerLookupMode)
+	}
+	for _, key := range []string{"udp_delivery", "udp_listener", "udp_sk_lookup"} {
+		if selection, ok := diagnostics.Selections[key]; ok {
+			t.Fatalf("TCP-only TCDiagnostics unexpectedly reported %s: %+v", key, selection)
+		}
+	}
+}

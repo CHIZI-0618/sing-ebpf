@@ -49,6 +49,9 @@ func TestBatchScanResumesWithinBudget(t *testing.T) {
 	if visited != 11 || scratch.batchEntries != 0 {
 		t.Fatal("incomplete traversal/reset")
 	}
+	if selection := scratch.lookupSupport.selection(); !selection.Verified || selection.Selected != "batch" {
+		t.Fatalf("successful batch scan not verified: %+v", selection)
+	}
 }
 
 func TestBatchScanYieldsAfterShortNonterminalBatch(t *testing.T) {

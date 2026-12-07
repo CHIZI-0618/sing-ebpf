@@ -22,6 +22,12 @@ const (
 )
 
 const (
+	mapBatchUnknown int32 = iota
+	mapBatchSupported
+	mapBatchUnsupported
+)
+
+const (
 	bpfMapLookupElem          = 1
 	bpfMapUpdateElem          = 2
 	bpfMapDeleteElem          = 3
@@ -29,9 +35,6 @@ const (
 	bpfMapLookupAndDeleteElem = 21
 	bpfNoExist                = 1
 
-	mapBatchUnknown int32 = iota
-	mapBatchSupported
-	mapBatchUnsupported
 	mapBatchMaxEntries = 1024
 
 	// ENOTSUPP is an internal Linux errno that some Android kernels return
