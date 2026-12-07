@@ -25,8 +25,8 @@ jobs:
       matrix:
         kernel: [4.19.325, 5.4.290, 5.10.240, 5.15.227, 6.1.194, 6.6.110, 6.12.121, 6.18.67, 7.3.8]
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: 1.26.11
       - name: Install guest and kernel build tools
@@ -54,7 +54,7 @@ jobs:
           done
       - name: Cache test kernel
         id: kernel-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ runner.temp }}/test-kernel/bzImage
@@ -65,7 +65,7 @@ jobs:
         run: bash .github/scripts/build-test-kernel.sh ${{ matrix.kernel }} "${{ runner.temp }}/test-kernel"
       - name: Save compiled test kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ${{ runner.temp }}/test-kernel/bzImage
@@ -86,7 +86,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo "$HOME/.cargo/bin/vmtest" -k "${{ runner.temp }}/test-kernel/bzImage" 'bash .github/scripts/run-kernel-tests.sh' 2>&1 | tee kernel-test.log
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: kernel-${{ matrix.kernel }}
