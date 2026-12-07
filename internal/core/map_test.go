@@ -103,6 +103,9 @@ func TestCompactMapCapacities(t *testing.T) {
 	if got := CompactCgroupMapCapacity().SocketBypass; got != 8192 {
 		t.Fatalf("compact cgroup socket-bypass capacity = %d, want 8192", got)
 	}
+	if got := CompactCgroupMapCapacity().UDPRedirect; got != 16384 {
+		t.Fatalf("compact UDP redirect capacity = %d, want 16384", got)
+	}
 	if got := CompactCgroupMapCapacity().UDPFlow; got != 16384 {
 		t.Fatalf("compact UDP flow capacity = %d, want 16384", got)
 	}
