@@ -16,25 +16,26 @@ import (
 // MapOccupancy describes one sing-ebpf map observed by an explicit diagnostic
 // request. It is intentionally not collected by any runtime worker.
 type MapOccupancy struct {
-	Metadata          MapSemantics     `json:"metadata"`
-	ID                CiliumEBPF.MapID `json:"id"`
-	Name              string           `json:"name"`
-	Category          MapCategory      `json:"category"`
-	Type              string           `json:"type"`
-	MaxEntries        uint32           `json:"max_entries"`
-	KeySize           uint32           `json:"key_size"`
-	ValueSize         uint32           `json:"value_size"`
-	Flags             uint32           `json:"flags"`
-	Entries           uint32           `json:"entries,omitempty"`
-	Pressure          string           `json:"pressure"`
-	OccupancyMode     string           `json:"occupancy_mode"`
-	OccupancyReason   string           `json:"occupancy_reason,omitempty"`
-	AllocationMode    string           `json:"allocation_mode"`
-	EvictionMode      string           `json:"eviction_mode"`
-	AdmissionCritical bool             `json:"admission_critical"`
-	EntryBreakdown    []MapEntryCount  `json:"entry_breakdown,omitempty"`
-	Supported         bool             `json:"supported"`
-	Error             string           `json:"error,omitempty"`
+	Metadata            MapSemantics     `json:"metadata"`
+	ID                  CiliumEBPF.MapID `json:"id"`
+	Name                string           `json:"name"`
+	Category            MapCategory      `json:"category"`
+	Type                string           `json:"type"`
+	MaxEntries          uint32           `json:"max_entries"`
+	KeySize             uint32           `json:"key_size"`
+	ValueSize           uint32           `json:"value_size"`
+	Flags               uint32           `json:"flags"`
+	Entries             uint32           `json:"entries,omitempty"`
+	Pressure            string           `json:"pressure"`
+	OccupancyMode       string           `json:"occupancy_mode"`
+	OccupancyReason     string           `json:"occupancy_reason,omitempty"`
+	ObservationFallback string           `json:"observation_fallback,omitempty"`
+	AllocationMode      string           `json:"allocation_mode"`
+	EvictionMode        string           `json:"eviction_mode"`
+	AdmissionCritical   bool             `json:"admission_critical"`
+	EntryBreakdown      []MapEntryCount  `json:"entry_breakdown,omitempty"`
+	Supported           bool             `json:"supported"`
+	Error               string           `json:"error,omitempty"`
 }
 
 // MapSemantics is supplied by the owning loader and map ABI. Consumers must
@@ -209,6 +210,16 @@ func inspectMapOccupancyBudget(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *Cil
 	}
 	item.OccupancyMode = "exact_scan"
 	item.Supported = true
+	if count, ok := budget.kernelCounts[id]; ok && metadata.valueKind != mapValueSocketMetadata {
+		item.Entries = min(count, info.MaxEntries)
+		item.OccupancyMode = "kernel_count"
+		item.Metadata.Observation = "kernel_count"
+		item.Pressure = mapPressure(metadata, item.Entries, item.MaxEntries, false)
+		return item
+	}
+	if metadata.valueKind != mapValueSocketMetadata {
+		item.ObservationFallback = budget.counterFallback
+	}
 	var err error
 	item.Entries, item.EntryBreakdown, err = inspectMapEntriesBudget(m, info.KeySize, info.MaxEntries, metadata.valueKind, budget)
 	if err != nil {
@@ -274,8 +285,10 @@ const (
 // One budget is shared by the entire request, including restarts after a
 // failed batch probe. No worker or packet path performs these scans.
 type mapInspectionBudget struct {
-	ctx       context.Context
-	remaining uint32
+	ctx             context.Context
+	remaining       uint32
+	kernelCounts    map[CiliumEBPF.MapID]uint32
+	counterFallback string
 }
 
 func newMapInspectionBudget(ctx context.Context) *mapInspectionBudget {

@@ -14,6 +14,10 @@ case "$(uname -r)" in
   6.6.*|6.12.*|6.18.*|7.*) export SING_EBPF_TEST_TCP_CONSUME=lookup_and_delete ;;
 esac
 
+case "$(uname -r)" in
+  6.18.*|7.*) export SING_EBPF_TEST_KERNEL_COUNT=required ;;
+esac
+
 # These controlled guests must execute selected positive and negative
 # contracts. A skipped test or empty selection is not compatibility evidence.
 run_required() {
@@ -39,6 +43,9 @@ case "$(uname -r)" in
     export SING_EBPF_TEST_DELIVERY_LINK=netkit
     export SING_EBPF_TEST_DELIVERY_HOOK=netkit
     run_required .kernel-tests/core.test '^(TestTCPAssignment.*|TestLookupAssignment.*)$'
+    if [ "${SING_EBPF_TEST_KERNEL_COUNT:-}" = required ]; then
+      run_required .kernel-tests/core.test '^TestKernelMapCountIntegration$'
+    fi
     run_required .kernel-tests/runtime.test '^TestTCNetkit(Setup|Hook)FallbackIntegration$'
     run_required .kernel-tests/runtime.test '^TestTCIsolatedRoundTripIntegration$/^raw_ip=/^shared=/^ipv6=/^mptcp=false$'
     result=0

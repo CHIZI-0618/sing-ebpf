@@ -31,6 +31,9 @@ scripts/config --disable DEBUG_INFO --disable DEBUG_INFO_BTF --disable SECURITY_
 case "$version" in
   6.12.*|6.18.*|7.*) scripts/config --enable NETKIT ;;
 esac
+case "$version" in
+  6.18.*|7.*) scripts/config --enable DEBUG_INFO --enable DEBUG_INFO_DWARF4 --disable DEBUG_INFO_NONE --enable DEBUG_INFO_BTF --enable BPF_ITER ;;
+esac
 make olddefconfig
 case "$version" in
   6.12.*|6.18.*|7.*) grep -qx 'CONFIG_NETKIT=y' .config ;;

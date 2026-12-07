@@ -168,6 +168,17 @@ func InspectRuntimeResourcesContext(ctx context.Context, owners ...RuntimeResour
 		return true
 	})
 	state := RuntimeState{ProgramsError: resources.Error, MapOccupancy: MapOccupancyReport{Status: "pass"}}
+	var countIDs []CiliumEBPF.MapID
+	for _, resource := range resources.Maps {
+		if resource.info != nil && occupancySupported(resource.info.Type) && resource.metadata.valueKind != mapValueSocketMetadata {
+			countIDs = append(countIDs, resource.ID)
+		}
+	}
+	var counterErr error
+	budget.kernelCounts, counterErr = readKernelMapCounts(ctx, countIDs)
+	if counterErr != nil {
+		budget.counterFallback = "kernel_count_unavailable"
+	}
 	if resources.Error != nil {
 		state.MapOccupancy.Error = resources.Error.Error()
 	}

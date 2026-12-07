@@ -17,6 +17,7 @@ GENERATED := $(addprefix $(GENERATED_DIR)/,tc_bpfel.go tc_bpfel.o tc_bpfeb.go tc
 	cgroup_tgid_bpfel.go cgroup_tgid_bpfel.o cgroup_tgid_bpfeb.go cgroup_tgid_bpfeb.o cgroup_tgid_storage_bpfel.go cgroup_tgid_storage_bpfel.o cgroup_tgid_storage_bpfeb.go cgroup_tgid_storage_bpfeb.o cgroup_tgid_storage_coarse_bpfel.go cgroup_tgid_storage_coarse_bpfel.o cgroup_tgid_storage_coarse_bpfeb.go cgroup_tgid_storage_coarse_bpfeb.o cgroup_tgid_coarse_bpfel.go cgroup_tgid_coarse_bpfel.o cgroup_tgid_coarse_bpfeb.go cgroup_tgid_coarse_bpfeb.o \
 	shared_network_bpfel.go shared_network_bpfel.o shared_network_bpfeb.go shared_network_bpfeb.o icmp_echo_reply_bpfel.go icmp_echo_reply_bpfel.o icmp_echo_reply_bpfeb.go icmp_echo_reply_bpfeb.o manifest.txt)
 NATIVE_SOURCES := $(sort $(wildcard native/*.c native/*.h))
+GENERATED += $(addprefix $(GENERATED_DIR)/,map_count_bpfel.go map_count_bpfel.o map_count_bpfeb.go map_count_bpfeb.o)
 
 .PHONY: generate check clean
 
@@ -35,6 +36,7 @@ generate:
 	GOOS="$(GO_GENERATE_HOST_OS)" GOARCH="$(GO_GENERATE_HOST_ARCH)" CGO_ENABLED=0 \
 		go generate -tags with_ebpf generate.go
 	@for object in $(GENERATED_DIR)/*_bpfel.o $(GENERATED_DIR)/*_bpfeb.o; do \
+		case "$$object" in */map_count_*) continue ;; esac; \
 		$(BPF_OBJCOPY) --remove-section=.BTF --remove-section=.BTF.ext "$$object"; \
 	done
 	@{ \

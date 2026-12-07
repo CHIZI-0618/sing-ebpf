@@ -37,7 +37,7 @@ jobs:
             sleep 10
           done
           for attempt in 1 2 3; do
-            if timeout 20m sudo env DEBIAN_FRONTEND=noninteractive apt-get --no-install-recommends install -y qemu-system-x86 qemu-guest-agent ovmf build-essential flex bison libssl-dev libelf-dev bc iptables iproute2; then
+            if timeout 20m sudo env DEBIAN_FRONTEND=noninteractive apt-get --no-install-recommends install -y qemu-system-x86 qemu-guest-agent ovmf build-essential flex bison libssl-dev libelf-dev bc iptables iproute2 dwarves; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
