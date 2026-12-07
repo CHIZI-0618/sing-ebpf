@@ -3,7 +3,13 @@ name: Verify sing-ebpf
 on:
   workflow_dispatch:
   push:
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
