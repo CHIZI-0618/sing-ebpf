@@ -299,7 +299,7 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		mapOverrides["tc_self_sockets"] = mapSpecOverride{
 			name: "sb_self_sockets", mapType: CiliumEBPF.Hash, maxEntries: selfMapCapacity, flags: bpfFlagNoPrealloc,
 		}
-		setMapMetadata(mapOverrides, mapMetadata{category: MapCategoryRuntime, admissionCritical: true}, "tc_self_sockets")
+		setMapMetadata(mapOverrides, selfBypassMapMetadata, "tc_self_sockets")
 		if config.SelfBypassStorage != nil {
 			mapOverrides["tc_self_storage"] = mapSpecOverride{
 				name: "sb_self_store", mapType: CiliumEBPF.SkStorage,

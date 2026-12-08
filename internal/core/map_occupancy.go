@@ -116,6 +116,16 @@ type mapMetadata struct {
 	valueKind         mapValueKind
 }
 
+// selfBypassMapMetadata is shared by every owner that exposes the common
+// socket-metadata map. Publishing one semantic value prevents diagnostics
+// from reporting a false metadata conflict when the map is referenced by
+// SelfBypass, ProcessTracker, cgroup, and TC runtimes at the same time.
+var selfBypassMapMetadata = mapMetadata{
+	category:          MapCategoryRuntime,
+	admissionCritical: true,
+	valueKind:         mapValueSocketMetadata,
+}
+
 func (m mapMetadata) normalized() mapMetadata {
 	if m.category == "" {
 		m.category = MapCategoryUnknown

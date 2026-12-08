@@ -138,7 +138,7 @@ func (b *SelfBypass) RuntimeResources() (r RuntimeResources) {
 	b.access.RLock()
 	defer b.access.RUnlock()
 	r.add(b.programs, map[string]*CiliumEBPF.Map{"sockets": b.sockets, "storage": b.storage}, map[string]mapMetadata{
-		"sockets": {category: MapCategoryRuntime, admissionCritical: true, valueKind: mapValueSocketMetadata},
+		"sockets": selfBypassMapMetadata,
 		"storage": {category: MapCategoryRuntime},
 	})
 	return
@@ -156,7 +156,7 @@ func (b *ProcessTracker) RuntimeResources() (r RuntimeResources) {
 		// MetadataMap is the non-evicting, admission-critical SelfBypass map.
 		// Publishing the same semantics from both owners keeps a shared resource
 		// from becoming an artificial diagnostics conflict.
-		"metadata": {category: MapCategoryRuntime, admissionCritical: true, valueKind: mapValueSocketMetadata},
+		"metadata": selfBypassMapMetadata,
 	})
 	return
 }

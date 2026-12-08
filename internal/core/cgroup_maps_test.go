@@ -120,6 +120,33 @@ func TestMapMetadataIsBoundToLoaderResource(t *testing.T) {
 	}
 }
 
+func TestSharedSelfBypassMetadataIsConsistent(t *testing.T) {
+	owners := []mapMetadata{
+		selfBypassMapMetadata,
+		{category: MapCategoryRuntime, admissionCritical: true, valueKind: mapValueSocketMetadata},
+	}
+	for _, metadata := range owners {
+		if metadata != selfBypassMapMetadata {
+			t.Fatalf("self-bypass metadata differs between owners: got=%+v want=%+v", metadata, selfBypassMapMetadata)
+		}
+	}
+
+	overrides := map[string]mapSpecOverride{
+		"cgroup_socket_bypass":     {name: "sb_cg_sock_byp"},
+		"cgroup_udp_release_watch": {name: "sb_cg_rel_watch"},
+	}
+	setMapMetadata(overrides, selfBypassMapMetadata, "cgroup_socket_bypass")
+	setMapMetadata(overrides, mapMetadata{category: MapCategoryRuntime}, "cgroup_udp_release_watch")
+	metadata := mapMetadataFromOverrides(overrides)
+	if metadata["cgroup_socket_bypass"].normalized() != selfBypassMapMetadata.normalized() {
+		t.Fatalf("shared socket map metadata = %+v, want %+v", metadata["cgroup_socket_bypass"], selfBypassMapMetadata)
+	}
+	if metadata["cgroup_udp_release_watch"].category != MapCategoryRuntime ||
+		metadata["cgroup_udp_release_watch"].admissionCritical {
+		t.Fatalf("release watch metadata = %+v, want non-critical runtime", metadata["cgroup_udp_release_watch"])
+	}
+}
+
 func TestKernelObjectNameLimit(t *testing.T) {
 	for _, testCase := range []struct {
 		name string
