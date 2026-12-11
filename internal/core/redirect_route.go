@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	"github.com/sagernet/netlink"
 	"github.com/sagernet/netlink/nl"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -22,7 +23,10 @@ import (
 type LocalRouteSet struct {
 	access   sync.Mutex
 	prefixes []netip.Prefix
-	routes   []netlink.Route
+	// users holds one redirect route user slot per prefix while the set
+	// exists, which keeps ReclaimRedirectRoutes off the prefix.
+	users  []*ownership.InstanceSlot
+	routes []netlink.Route
 	// interfaceRoutes are the per-interface routes ReconcileInterfaceRoutes
 	// installed, keyed by prefix and interface.
 	interfaceRoutes map[localInterfaceRouteKey]localInterfaceRoute
@@ -38,6 +42,11 @@ type localInterfaceRouteKey struct {
 // (rtm_protocol 83, unassigned in iproute2's rt_protos), so prefix selection
 // and later reconciliation can tell them apart from anyone else's routes.
 const localRouteProtocol netlink.RouteProtocol = 83
+
+// loopbackRouteProtocol marks the loopback route NewLocalRouteSet installs for
+// a prefix (rtm_protocol 84, also unassigned), so ReclaimRedirectRoutes can
+// tell it from a local route someone else configured.
+const loopbackRouteProtocol netlink.RouteProtocol = 84
 
 // localRouteInterfacePriorityBase orders a prefix's interface routes after its
 // loopback route, so a lookup without a required output interface keeps using
@@ -87,13 +96,27 @@ func SelectRedirectPrefix(family int, candidates []netip.Prefix, excluded []neti
 
 // NewLocalRouteSet installs local-table routes for prefixes and returns their
 // owner. On failure it removes every route installed by this call.
+//
+// The set holds a user slot of each prefix until it is closed. Routes of a
+// prefix may be shared with, or adopted from, another instance, so they are
+// stale only once no user of the prefix is alive.
 func NewLocalRouteSet(prefixes []netip.Prefix) (*LocalRouteSet, error) {
 	loopback, err := netlink.LinkByName("lo")
 	if err != nil {
 		return nil, E.Cause(err, "find loopback interface")
 	}
+	mutex, err := ownership.AcquireInstanceMutex(redirectRouteMutex, ownership.DefaultInstanceMutexTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer mutex.Close()
 	set := &LocalRouteSet{routes: make([]netlink.Route, 0, len(prefixes))}
 	for _, prefix := range prefixes {
+		user, userErr := ownership.AcquireInstanceSlot(redirectRouteUserName(prefix))
+		if userErr != nil {
+			return nil, E.Errors(E.Cause(userErr, "lock eBPF redirect prefix ", prefix), set.Close())
+		}
+		set.users = append(set.users, user)
 		set.prefixes = append(set.prefixes, prefix.Masked())
 		route, owned, routeErr := addLocalRoute(loopback.Attrs().Index, prefix)
 		if routeErr != nil {
@@ -381,7 +404,8 @@ func deleteLocalRoute(route netlink.Route) error {
 }
 
 // Close removes only routes owned by the set. Failed removals remain owned so
-// a later Close call can retry them.
+// a later Close call can retry them; the user slots are released with the last
+// of them.
 func (s *LocalRouteSet) Close() error {
 	if s == nil {
 		return nil
@@ -398,7 +422,7 @@ func (s *LocalRouteSet) Close() error {
 		delete(s.interfaceRoutes, key)
 	}
 	if len(s.routes) == 0 {
-		return routeErr
+		return s.releaseUsersLocked(routeErr)
 	}
 	remaining := make([]netlink.Route, 0, len(s.routes))
 	for index := len(s.routes) - 1; index >= 0; index-- {
@@ -411,7 +435,16 @@ func (s *LocalRouteSet) Close() error {
 	}
 	slices.Reverse(remaining)
 	s.routes = remaining
-	return routeErr
+	return s.releaseUsersLocked(routeErr)
+}
+
+func (s *LocalRouteSet) releaseUsersLocked(routeErr error) error {
+	if routeErr != nil || len(s.interfaceRoutes) != 0 || len(s.routes) != 0 {
+		return routeErr
+	}
+	err := ownership.CloseInstanceSlots(s.users)
+	s.users = nil
+	return err
 }
 
 // IsClosed reports whether the set has released all routes it owns.
@@ -421,7 +454,7 @@ func (s *LocalRouteSet) IsClosed() bool {
 	}
 	s.access.Lock()
 	defer s.access.Unlock()
-	return len(s.routes) == 0 && len(s.interfaceRoutes) == 0
+	return len(s.routes) == 0 && len(s.interfaceRoutes) == 0 && len(s.users) == 0
 }
 
 func addLocalRoute(loopbackIndex int, prefix netip.Prefix) (netlink.Route, bool, error) {
@@ -436,6 +469,7 @@ func addLocalRoute(loopbackIndex int, prefix netip.Prefix) (netlink.Route, bool,
 		Scope:     netlink.Scope(unix.RT_SCOPE_HOST),
 		Table:     unix.RT_TABLE_LOCAL,
 		Type:      unix.RTN_LOCAL,
+		Protocol:  loopbackRouteProtocol,
 	}
 	if err := checkRedirectRouteConflict(loopbackIndex, family, prefix); err != nil {
 		return netlink.Route{}, false, err
