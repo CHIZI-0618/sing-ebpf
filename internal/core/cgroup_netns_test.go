@@ -83,6 +83,12 @@ func TestCgroupNetnsFilterObjectVariants(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			expected := 0
+			for _, program := range original.Programs {
+				if program.Type == CiliumEBPF.CGroupSockAddr {
+					expected++
+				}
+			}
 			guarded := 0
 			for symbol, program := range filtered.Programs {
 				body := original.Programs[symbol].Instructions
@@ -112,8 +118,8 @@ func TestCgroupNetnsFilterObjectVariants(t *testing.T) {
 					}
 				}
 			}
-			if guarded != 15 {
-				t.Fatalf("guarded %d variants, want all 15 socket-address programs", guarded)
+			if expected < 15 || guarded != expected {
+				t.Fatalf("guarded %d variants, want all %d socket-address programs", guarded, expected)
 			}
 		})
 	}
