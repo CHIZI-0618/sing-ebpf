@@ -12,6 +12,7 @@ import (
 
 	CiliumEBPF "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/btf"
 	"golang.org/x/sys/unix"
 )
 
@@ -69,7 +70,16 @@ func TestPrepareCgroupNetnsFilter(t *testing.T) {
 
 func TestCgroupNetnsFilterObjectVariants(t *testing.T) {
 	cookie := uint64(0xfedcba9876543210)
-	for name, load := range map[string]func() (*CiliumEBPF.CollectionSpec, error){"normal": loadCgroup, "coarse": loadCgroupCoarse} {
+	for name, load := range map[string]func() (*CiliumEBPF.CollectionSpec, error){
+		"normal":              loadCgroup,
+		"coarse":              loadCgroupCoarse,
+		"storage":             loadCgroupStorage,
+		"storage_coarse":      loadCgroupStorageCoarse,
+		"tgid":                loadCgroupTGID,
+		"tgid_coarse":         loadCgroupTGIDCoarse,
+		"tgid_storage":        loadCgroupTGIDStorage,
+		"tgid_storage_coarse": loadCgroupTGIDStorageCoarse,
+	} {
 		t.Run(name, func(t *testing.T) {
 			original, err := load()
 			if err != nil {
@@ -103,8 +113,41 @@ func TestCgroupNetnsFilterObjectVariants(t *testing.T) {
 				}
 				guarded++
 				instructions := program.Instructions
-				if !reflect.DeepEqual(body, instructions[7:]) {
-					t.Fatalf("changed body of %s", symbol)
+				// Entry metadata (BTF func_info, line_info, and symbol) moves
+				// from body[0] onto guard[0] so the kernel verifier sees both
+				// first records at offset 0. Everything else in the body stays
+				// unchanged.
+				if want := btf.FuncMetadata(&body[0]); want != nil {
+					if got := btf.FuncMetadata(&instructions[0]); got == nil || got.Name != want.Name {
+						t.Fatalf("guard[0] missing moved func_info %q in %s (got %v)", want.Name, symbol, got)
+					}
+					if btf.FuncMetadata(&instructions[7]) != nil {
+						t.Fatalf("body[0] retained func_info at nonzero offset in %s", symbol)
+					}
+				}
+				if want := body[0].Source(); want != nil {
+					if got := instructions[0].Source(); got == nil || got.String() != want.String() {
+						t.Fatalf("guard[0] missing moved line_info %q in %s (got %v)", want.String(), symbol, got)
+					}
+					if instructions[7].Source() != nil {
+						t.Fatalf("body[0] retained line_info at nonzero offset in %s", symbol)
+					}
+				}
+				if want := body[0].Symbol(); want != "" {
+					if got := instructions[0].Symbol(); got != want {
+						t.Fatalf("guard[0] missing moved symbol %q in %s (got %q)", want, symbol, got)
+					}
+					if got := instructions[7].Symbol(); got != "" {
+						t.Fatalf("body[0] retained symbol %q in %s", got, symbol)
+					}
+				}
+				if body[0].OpCode != instructions[7].OpCode || body[0].Dst != instructions[7].Dst ||
+					body[0].Src != instructions[7].Src || body[0].Offset != instructions[7].Offset ||
+					body[0].Constant != instructions[7].Constant {
+					t.Fatalf("changed body[0] opcode/operands of %s", symbol)
+				}
+				if !reflect.DeepEqual(body[1:], instructions[8:]) {
+					t.Fatalf("changed body[1:] of %s", symbol)
 				}
 				if instructions[1].Constant != int64(asm.FnGetNetnsCookie) || instructions[2].Constant != int64(cookie) {
 					t.Fatalf("missing full-width socket netns check in %s", symbol)

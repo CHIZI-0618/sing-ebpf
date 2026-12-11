@@ -7,6 +7,7 @@ import (
 
 	CiliumEBPF "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/features"
 	E "github.com/sagernet/sing/common/exceptions"
 	"golang.org/x/sys/unix"
@@ -71,7 +72,7 @@ func withCgroupNetnsFilter(load func() (*CiliumEBPF.CollectionSpec, error), cook
 		for _, program := range spec.Programs {
 			// Release hooks must remain available for cleanup and do not need
 			// this helper. TC and shared-network programs are never changed.
-			if program.Type != CiliumEBPF.CGroupSockAddr {
+			if program.Type != CiliumEBPF.CGroupSockAddr || len(program.Instructions) == 0 {
 				continue
 			}
 			guard := asm.Instructions{
@@ -86,6 +87,25 @@ func withCgroupNetnsFilter(load func() (*CiliumEBPF.CollectionSpec, error), cook
 			// The helper consumes the socket-address context, not NULL (which
 			// would select init_net). R6 preserves it across the helper call.
 			// Every map access and address rewrite stays behind the guard.
+			//
+			// Entry metadata on instruction 0 (BTF func_info, line_info, and
+			// the function symbol) must move onto guard[0]: the verifier
+			// requires both the first func_info and the first line_info record
+			// of func#0 to sit at instruction offset 0.
+			first := program.Instructions[0]
+			if fn := btf.FuncMetadata(&first); fn != nil {
+				guard[0] = btf.WithFuncMetadata(guard[0], fn)
+				first = btf.WithFuncMetadata(first, nil)
+			}
+			if src := first.Source(); src != nil {
+				guard[0] = guard[0].WithSource(src)
+				first = first.WithSource(nil)
+			}
+			if sym := first.Symbol(); sym != "" {
+				guard[0] = guard[0].WithSymbol(sym)
+				first = first.WithSymbol("")
+			}
+			program.Instructions[0] = first
 			program.Instructions = append(guard, program.Instructions...)
 		}
 		return spec, nil

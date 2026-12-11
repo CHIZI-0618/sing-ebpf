@@ -60,22 +60,22 @@ func assertCgroupNetnsResourcesReleased(t *testing.T, resources core.RuntimeReso
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		var remaining []string
-		for _, id := range resources.Programs {
-			program, err := CiliumEBPF.NewProgramFromID(id)
+		for _, programInfo := range resources.Programs {
+			program, err := CiliumEBPF.NewProgramFromID(programInfo.ID)
 			if err == nil {
 				_ = program.Close()
-				remaining = append(remaining, fmt.Sprintf("program %d", id))
+				remaining = append(remaining, fmt.Sprintf("program %d", programInfo.ID))
 			} else if !errors.Is(err, unix.ENOENT) {
-				t.Errorf("inspect program %d: %v", id, err)
+				t.Errorf("inspect program %d: %v", programInfo.ID, err)
 			}
 		}
-		for _, id := range resources.Maps {
-			m, err := CiliumEBPF.NewMapFromID(id)
+		for _, mapInfo := range resources.Maps {
+			m, err := CiliumEBPF.NewMapFromID(mapInfo.ID)
 			if err == nil {
 				_ = m.Close()
-				remaining = append(remaining, fmt.Sprintf("map %d", id))
+				remaining = append(remaining, fmt.Sprintf("map %d", mapInfo.ID))
 			} else if !errors.Is(err, unix.ENOENT) {
-				t.Errorf("inspect map %d: %v", id, err)
+				t.Errorf("inspect map %d: %v", mapInfo.ID, err)
 			}
 		}
 		if len(remaining) == 0 {
