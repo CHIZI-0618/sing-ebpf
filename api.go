@@ -23,6 +23,7 @@ type (
 	UIDDecision                    = core.UIDDecision
 	MACDecision                    = core.MACDecision
 	MACAddress                     = core.MACAddress
+	MarkMatch                      = core.MarkMatch
 	CompiledPolicy                 = core.CompiledPolicy
 	CgroupMapCapacity              = core.CgroupMapCapacity
 	MapUsage                       = core.MapUsage
@@ -86,6 +87,8 @@ const (
 	CgroupUDPStatTCPPeerFailure           = core.CgroupUDPStatTCPPeerFailure
 	CgroupUDPStatUDPRecoveryFailure       = core.CgroupUDPStatUDPRecoveryFailure
 )
+
+const MaxCgroupBypassMarks = core.MaxCgroupBypassMarks
 
 const (
 	UDPSocketReclaimNotRequired      = core.UDPSocketReclaimNotRequired
@@ -282,6 +285,10 @@ type CgroupConfig struct {
 	// Zero selects the calling thread's current namespace via a temporary socket.
 	// Ignored unless FilterNetns is enabled.
 	NetnsCookie  uint64
+	// BypassMarks bypasses sockets in cgroup connect/sendmsg hooks when
+	// (SO_MARK & Mask) == Mark. Checked ahead of regular ActionPolicy rules
+	// without affecting recvmsg address restoration.
+	BypassMarks  []MarkMatch
 	EnableTCP    bool
 	EnableUDP    bool
 	EnableIPv6   bool
@@ -298,6 +305,7 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 		Path:         config.Path,
 		FilterNetns:  config.FilterNetns,
 		NetnsCookie:  config.NetnsCookie,
+		BypassMarks:  config.BypassMarks,
 		EnableTCP:    config.EnableTCP,
 		EnableUDP:    config.EnableUDP,
 		EnableIPv6:   config.EnableIPv6,

@@ -13,6 +13,8 @@
 #define TCP_VALUE 6U
 #define UDP_VALUE 17U
 #define REDIRECT_TOKEN_ATTEMPTS 4U
+#define SOL_SOCKET_VALUE 1
+#define SO_MARK_VALUE 36
 
 #define SB_CGROUP_STAT_RELEASE_NOTIFICATION_DROPS 0U
 #define SB_CGROUP_STAT_TCP_REDIRECT_FAILURE 1U
@@ -93,6 +95,8 @@ static long (*map_update)(void *map, const void *key, const void *value, __u64 f
     (void *)BPF_FUNC_map_update_elem;
 static long (*map_delete)(void *map, const void *key) = (void *)BPF_FUNC_map_delete_elem;
 static __u64 (*get_socket_cookie)(void *ctx) = (void *)BPF_FUNC_get_socket_cookie;
+static long (*bpf_getsockopt)(void *bpf_socket, int level, int optname, void *optval, int optlen) =
+    (void *)BPF_FUNC_getsockopt;
 #ifdef SB_EBPF_USE_SK_STORAGE
 static void *(*sk_storage_get)(void *map, void *sk, void *value, __u64 flags) =
     (void *)BPF_FUNC_sk_storage_get;
@@ -180,6 +184,23 @@ INLINE bool is_direct_self_bypassed(const struct sb_ebpf_cgroup_control *config)
     (void)config;
     return false;
 #endif
+}
+
+INLINE bool mark_bypassed(struct bpf_sock_addr *ctx, const struct sb_ebpf_cgroup_control *config) {
+    if ((config->flags & SB_EBPF_CGROUP_FLAG_BYPASS_MARK) == 0U) return false;
+    __u32 count = config->bypass_mark_count;
+    if (count == 0U) return false;
+    if (count > SB_EBPF_CGROUP_MAX_BYPASS_MARKS) count = SB_EBPF_CGROUP_MAX_BYPASS_MARKS;
+    __u32 mark = 0U;
+    if (bpf_getsockopt(ctx, SOL_SOCKET_VALUE, SO_MARK_VALUE, &mark, sizeof(mark)) != 0) return false;
+#pragma clang loop unroll(full)
+    for (__u32 i = 0U; i < SB_EBPF_CGROUP_MAX_BYPASS_MARKS; ++i) {
+        if (i < count) {
+            __u32 mask = config->bypass_marks[i].mask;
+            if (mask != 0U && (mark & mask) == config->bypass_marks[i].mark) return true;
+        }
+    }
+    return false;
 }
 
 INLINE bool uid_bypassed(const struct sb_ebpf_cgroup_control *config) {
@@ -733,6 +754,7 @@ INLINE int handle_v4(
     __u16 port = network_order16((__u16)ctx->user_port);
     __u64 cookie = get_socket_cookie(ctx);
     if (is_cookie_bypassed(cookie)) return 1;
+    if (mark_bypassed(ctx, config)) return 1;
     __u32 destination = ctx->user_ip4;
     if (!connect_hook && restore_connected_token(
             ctx, cookie, false, destination == 0U || port == 0U)) {
@@ -821,6 +843,7 @@ INLINE int handle_v6(
     __u16 port = network_order16((__u16)ctx->user_port);
     __u64 cookie = get_socket_cookie(ctx);
     if (is_cookie_bypassed(cookie)) return 1;
+    if (mark_bypassed(ctx, config)) return 1;
     bool missing_destination =
         (address[0] | address[1] | address[2] | address[3]) == 0U || port == 0U;
     if (!connect_hook && restore_connected_token(ctx, cookie, true, missing_destination)) return 1;

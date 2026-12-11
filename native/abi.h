@@ -33,6 +33,15 @@
 #define SB_EBPF_CGROUP_FLAG_FORCE_INTERCEPT_IPV6 (1U << 16U)
 #define SB_EBPF_CGROUP_FLAG_BYPASS_PORT (1U << 17U)
 #define SB_EBPF_CGROUP_FLAG_UDP_RELEASE_NOTIFY (1U << 18U)
+#define SB_EBPF_CGROUP_FLAG_BYPASS_MARK (1U << 19U)
+
+#define SB_EBPF_CGROUP_MAX_BYPASS_MARKS 16U
+
+struct sb_ebpf_mark_match {
+    __u32 mark;
+    __u32 mask;
+};
+
 struct sb_ebpf_cgroup_control {
     __u32 flags;
     __u32 network_generation;
@@ -43,13 +52,19 @@ struct sb_ebpf_cgroup_control {
     __u16 reserved_policy;
     __u8 redirect_ipv6_prefix[8];
     __u32 self_bypass_tgid;
+    __u32 bypass_mark_count;
+    struct sb_ebpf_mark_match bypass_marks[SB_EBPF_CGROUP_MAX_BYPASS_MARKS];
 };
 
-_Static_assert(sizeof(struct sb_ebpf_cgroup_control) == 36U, "unexpected cgroup control ABI");
+_Static_assert(sizeof(struct sb_ebpf_cgroup_control) == 168U, "unexpected cgroup control ABI");
 _Static_assert(__builtin_offsetof(struct sb_ebpf_cgroup_control, network_generation) == 4U,
     "unexpected cgroup network generation ABI");
 _Static_assert(__builtin_offsetof(struct sb_ebpf_cgroup_control, self_bypass_tgid) == 32U,
     "unexpected cgroup self-bypass TGID ABI");
+_Static_assert(__builtin_offsetof(struct sb_ebpf_cgroup_control, bypass_mark_count) == 36U,
+    "unexpected cgroup bypass mark count ABI");
+_Static_assert(__builtin_offsetof(struct sb_ebpf_cgroup_control, bypass_marks) == 40U,
+    "unexpected cgroup bypass marks ABI");
 
 struct sb_ebpf_listener_key {
     __u8 family;

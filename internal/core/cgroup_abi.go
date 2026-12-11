@@ -32,6 +32,7 @@ const (
 	originalDestinationFlagConnectedUDP      = 1
 	udpFlowActionProxy                       = 1
 	udpFlowActionBypass                      = 2
+	MaxCgroupBypassMarks                     = 16
 )
 
 const (
@@ -54,7 +55,18 @@ const (
 	cgroupFlagForceInterceptIPv6
 	cgroupFlagBypassPort
 	cgroupFlagUDPReleaseNotify
+	cgroupFlagBypassMark
 )
+
+type MarkMatch struct {
+	Mark uint32
+	Mask uint32
+}
+
+type cgroupMarkMatch struct {
+	Mark uint32
+	Mask uint32
+}
 
 type cgroupControl struct {
 	Flags                uint32
@@ -66,6 +78,8 @@ type cgroupControl struct {
 	Reserved             uint16
 	RedirectIPv6Prefix   [8]byte
 	SelfBypassTGID       uint32
+	BypassMarkCount      uint32
+	BypassMarks          [MaxCgroupBypassMarks]cgroupMarkMatch
 }
 
 type udpPeerKey struct {
@@ -126,6 +140,10 @@ type CgroupConfig struct {
 	// namespace. False retains the legacy scope.
 	FilterNetns    bool
 	NetnsCookie    uint64
+	// BypassMarks bypasses sockets in cgroup connect/sendmsg hooks when
+	// (SO_MARK & Mask) == Mark. Checked ahead of regular ActionPolicy rules
+	// without affecting recvmsg address restoration.
+	BypassMarks    []MarkMatch
 	EnableTCP      bool
 	EnableUDP      bool
 	EnableIPv6     bool

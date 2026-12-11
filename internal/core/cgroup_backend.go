@@ -144,6 +144,7 @@ type CgroupBackend struct {
 	listenerPort           uint16
 	selfBypass             *SelfBypass
 	selfBypassTGID         uint32
+	bypassMarks            []MarkMatch
 }
 
 func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
@@ -159,6 +160,10 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 	// Resolve this before opening a cgroup, claiming slots, or reclaiming hooks.
 	// An unavailable filter must never silently expand the interception scope.
 	netnsCookie, err := prepareCgroupNetnsFilter(config.FilterNetns, config.NetnsCookie)
+	if err != nil {
+		return nil, err
+	}
+	bypassMarks, err := prepareCgroupBypassMarks(config.BypassMarks)
 	if err != nil {
 		return nil, err
 	}
@@ -317,6 +322,7 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 		hostIPv6MapFD:       runtimeState.host_ipv6_map_fd,
 		cgroupPath:          cgroupPath,
 		netnsCookie:         netnsCookie,
+		bypassMarks:         bypassMarks,
 		redirectIPv4:        redirectIPv4,
 		redirectIPv6:        redirectIPv6,
 		forceIPv4:           len(policy.localForce.ipv4) > 0,

@@ -27,6 +27,7 @@ func TestPolicyVectorEncodesEachDataPlane(t *testing.T) {
 		BypassFlowCache:     true,
 		ForceInterceptIPv4:  true,
 		ForceInterceptIPv6:  true,
+		BypassMark:          true,
 	}
 
 	tc := vector.tcFlags()
@@ -48,6 +49,7 @@ func TestPolicyVectorEncodesEachDataPlane(t *testing.T) {
 		cgroupFlagBypassIPv6, cgroupFlagHostIPv4,
 		cgroupFlagHostIPv6, cgroupFlagForceInterceptIPv4, cgroupFlagForceInterceptIPv6,
 		cgroupFlagBypassPort, cgroupFlagUDPFlow,
+		cgroupFlagBypassMark,
 	} {
 		if cgroup&bit == 0 {
 			t.Fatalf("cgroup vector omitted flag %#x: %#x", bit, cgroup)

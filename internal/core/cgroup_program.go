@@ -263,6 +263,7 @@ func (b *CgroupBackend) updateCgroupControl(listenerPort uint16) error {
 		LocalBypassPort:    b.runtime.bypass_port_policy,
 		ForceInterceptIPv4: b.forceIPv4,
 		ForceInterceptIPv6: b.forceIPv6,
+		BypassMark:         len(b.bypassMarks) > 0,
 	}.cgroupFlags()
 	if b.runtime.udp_release_observer {
 		flags |= cgroupFlagUDPReleaseNotify
@@ -276,6 +277,13 @@ func (b *CgroupBackend) updateCgroupControl(listenerPort uint16) error {
 		RedirectIPv4HostMask: ipv4HostMask,
 		ListenerPort:         listenerPort,
 		SelfBypassTGID:       b.selfBypassTGID,
+		BypassMarkCount:      uint32(len(b.bypassMarks)),
+	}
+	for index, rule := range b.bypassMarks {
+		if index >= len(control.BypassMarks) {
+			break
+		}
+		control.BypassMarks[index] = cgroupMarkMatch{Mark: rule.Mark, Mask: rule.Mask}
 	}
 	if b.redirectIPv6.IsValid() {
 		address := b.redirectIPv6.Addr().As16()

@@ -29,6 +29,7 @@ type policyVector struct {
 	BypassFlowCache     bool
 	ForceInterceptIPv4  bool
 	ForceInterceptIPv6  bool
+	BypassMark          bool
 }
 
 func (v policyVector) tcFlags() uint32 {
@@ -145,6 +146,9 @@ func (v policyVector) cgroupFlags() uint32 {
 	}
 	if v.EnableUDP {
 		flags |= cgroupFlagUDPFlow
+	}
+	if v.BypassMark {
+		flags |= cgroupFlagBypassMark
 	}
 	return flags
 }
