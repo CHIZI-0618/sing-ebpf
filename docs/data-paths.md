@@ -27,6 +27,17 @@ prefixes. The original destination is stored by token. TCP metadata is consumed
 after accept; UDP retains bounded session state, and recvmsg restores the
 original peer when the listener replies from the token address.
 
+`CgroupConfig.FilterNetns` optionally limits redirects to sockets in the
+network namespace identified by `NetnsCookie`. A zero cookie is resolved from
+a temporary socket in the caller's current namespace; integrations that own
+listeners should pass `SO_NETNS_COOKIE` read from those listener sockets.
+Enabling the filter requires both that socket option and
+`bpf_get_netns_cookie` for cgroup socket-address programs. The helper guard is
+specialized into each selected program at load time, before any map access or
+address rewrite. Unsupported kernels fail preparation; the library does not
+silently widen interception scope. The option is disabled by default, so
+unfiltered objects do not require the helper.
+
 The TCP token map is an LRU map so abandoned attempts cannot permanently exhaust
 it. UDP uses socket-release cleanup when the optional hook is available and a
 bounded LRU variant otherwise. In the LRU variant, the recovery scheduler's

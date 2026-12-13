@@ -29,6 +29,10 @@ released sockets before LRU eviction. Objects contain neither BTF nor
 CO-RE sections. BTF may still supply positive evidence for the kernel safety
 exception below; it is not a general loading prerequisite.
 
+The optional cgroup network-namespace filter requires `SO_NETNS_COOKIE` and
+`bpf_get_netns_cookie` for cgroup socket-address programs (upstream Linux 5.7+
+or equivalent backports). It is not part of the default cgroup path.
+
 ## Kernel versions and CI
 
 Cgroup UDP recvmsg hooks entered mainline in Linux 5.2 and were backported to
