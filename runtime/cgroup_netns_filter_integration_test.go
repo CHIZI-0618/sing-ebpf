@@ -36,23 +36,25 @@ func checkCgroupNetnsCookie(t *testing.T, backend *core.CgroupBackend) {
 	}
 }
 
-func socketNamespaceCookie(t *testing.T, conn syscall.Conn) uint64 {
-	t.Helper()
+func readSocketNamespaceCookie(conn syscall.Conn) (uint64, error) {
 	raw, err := conn.SyscallConn()
 	if err != nil {
-		t.Fatal(err)
+		return 0, err
 	}
 	var cookie uint64
 	var optionErr error
 	if err = raw.Control(func(fd uintptr) {
 		cookie, optionErr = unix.GetsockoptUint64(int(fd), unix.SOL_SOCKET, unix.SO_NETNS_COOKIE)
 	}); err != nil {
-		t.Fatal(err)
+		return 0, err
 	}
-	if optionErr != nil || cookie == 0 {
-		t.Fatalf("listener cookie %d: %v", cookie, optionErr)
+	if optionErr != nil {
+		return 0, optionErr
 	}
-	return cookie
+	if cookie == 0 {
+		return 0, fmt.Errorf("SO_NETNS_COOKIE returned zero")
+	}
+	return cookie, nil
 }
 
 func assertCgroupNetnsResourcesReleased(t *testing.T, resources core.RuntimeResources) {

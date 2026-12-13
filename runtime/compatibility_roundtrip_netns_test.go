@@ -128,7 +128,14 @@ func testCompatibilityCgroupRoundTrip(t *testing.T, udp, filterNetns bool) {
 			}
 			var backend *core.CgroupBackend
 			if filterNetns {
-				config.NetnsCookie = socketNamespaceCookie(t, listener.(syscall.Conn))
+				cookie, cookieErr := readSocketNamespaceCookie(listener.(syscall.Conn))
+				if errors.Is(cookieErr, unix.ENOPROTOOPT) || errors.Is(cookieErr, unix.EOPNOTSUPP) {
+					t.Skip("kernel lacks SO_NETNS_COOKIE")
+				}
+				if cookieErr != nil {
+					t.Fatal(cookieErr)
+				}
+				config.NetnsCookie = cookie
 				// Prepare from a different namespace than the listener. The
 				// supplied listener cookie must still select the original one.
 				worker := startTestNetworkNamespaceWorker(t)

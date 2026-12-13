@@ -37,6 +37,9 @@ func TestCgroupNetnsCookieSocketLifecycleIntegration(t *testing.T) {
 		runtime.UnlockOSThread()
 	}()
 	parent, err := currentNetnsCookie()
+	if errors.Is(err, unix.ENOPROTOOPT) || errors.Is(err, unix.EOPNOTSUPP) {
+		t.Skip("kernel lacks SO_NETNS_COOKIE")
+	}
 	if err != nil || parent == 0 {
 		t.Fatalf("parent cookie %d: %v", parent, err)
 	}
@@ -97,10 +100,10 @@ func TestCgroupNetnsFilterObjectLoadIntegration(t *testing.T) {
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	cookie, err := currentNetnsCookie()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// This test verifies that cookie-specialized objects pass the kernel
+	// verifier. The cookie value need not identify a live namespace; avoid
+	// requiring SO_NETNS_COOKIE, which is independent of helper availability.
+	const cookie = 1
 	gp4 := probeGetpeernameSupport(CiliumEBPF.AttachCgroupInet4GetPeername)
 	gp6 := probeGetpeernameSupport(CiliumEBPF.AttachCgroupInet6GetPeername)
 	tests := []struct {
