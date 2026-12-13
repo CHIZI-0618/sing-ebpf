@@ -375,8 +375,13 @@ func testCgroupBypassMarkRoundTrip(t *testing.T, udp bool) {
 						if string(buf[:n]) != "proxy-udp" {
 							t.Fatalf("proxy UDP6 payload = %q", buf[:n])
 						}
-						dstAddr, _ := netip.AddrFromSlice(cm.Dst)
-						token = netip.AddrPortFrom(dstAddr.Unmap(), proxyPort)
+						if cm != nil && len(cm.Dst) > 0 {
+							dstAddr, ok := netip.AddrFromSlice(cm.Dst)
+							if !ok || dstAddr.Unmap() != destIP {
+								t.Fatalf("proxy UDP6 destination control message = %v, want %v", cm.Dst, destIP)
+							}
+						}
+						token = netip.AddrPortFrom(destIP, proxyPort)
 						clientAddr = src.(*net.UDPAddr)
 					} else {
 						n, cm, src, err := ipv4.NewPacketConn(proxyUDP).ReadFrom(buf)
@@ -387,8 +392,13 @@ func testCgroupBypassMarkRoundTrip(t *testing.T, udp bool) {
 						if string(buf[:n]) != "proxy-udp" {
 							t.Fatalf("proxy UDP4 payload = %q", buf[:n])
 						}
-						dstAddr, _ := netip.AddrFromSlice(cm.Dst)
-						token = netip.AddrPortFrom(dstAddr.Unmap(), proxyPort)
+						if cm != nil && len(cm.Dst) > 0 {
+							dstAddr, ok := netip.AddrFromSlice(cm.Dst)
+							if !ok || dstAddr.Unmap() != destIP {
+								t.Fatalf("proxy UDP4 destination control message = %v, want %v", cm.Dst, destIP)
+							}
+						}
+						token = netip.AddrPortFrom(destIP, proxyPort)
 						clientAddr = src.(*net.UDPAddr)
 					}
 					orig, err := backend.LookupOriginal(core.ProtocolUDP, token)

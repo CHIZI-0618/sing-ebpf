@@ -61,6 +61,9 @@ func withTCNetnsFilter(load func() (*CiliumEBPF.CollectionSpec, error), cookie u
 				asm.Mov.Reg(asm.R6, asm.R1),
 				asm.FnGetSocketCookie.Call(),
 				asm.JEq.Imm(asm.R0, 0, "tc_netns_no_socket"),
+				// BPF helper calls clobber R1-R5. Restore the skb context before
+				// passing it to bpf_get_netns_cookie as well.
+				asm.Mov.Reg(asm.R1, asm.R6),
 				asm.FnGetNetnsCookie.Call(),
 				asm.LoadImm(asm.R1, int64(cookie), asm.DWord),
 				asm.JEq.Reg(asm.R0, asm.R1, "tc_netns_match"),

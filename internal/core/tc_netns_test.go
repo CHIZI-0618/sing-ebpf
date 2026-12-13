@@ -95,10 +95,12 @@ func TestTCNetnsFilterOnlyGuardsLocalEgress(t *testing.T) {
 		guarded++
 		instructions := program.Instructions
 		if instructions[1].Constant != int64(asm.FnGetSocketCookie) ||
-			instructions[3].Constant != int64(asm.FnGetNetnsCookie) || instructions[4].Constant != int64(cookie) {
+			instructions[3].OpCode != asm.Mov.Reg(asm.R1, asm.R6).OpCode ||
+			instructions[3].Dst != asm.R1 || instructions[3].Src != asm.R6 ||
+			instructions[4].Constant != int64(asm.FnGetNetnsCookie) || instructions[5].Constant != int64(cookie) {
 			t.Fatalf("missing full-width socket namespace check in %s", symbol)
 		}
-		if !reflect.DeepEqual(body[1:], instructions[12:]) {
+		if !reflect.DeepEqual(body[1:], instructions[13:]) {
 			t.Fatalf("changed local program body after guard in %s", symbol)
 		}
 	}
