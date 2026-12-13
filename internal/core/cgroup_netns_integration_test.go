@@ -154,7 +154,6 @@ func TestCgroupNetnsFilterObjectLoadIntegration(t *testing.T) {
 			backend := &CgroupBackend{
 				runtime:        runtimeState,
 				netnsCookie:    cookie,
-				bypassMarks:    []MarkMatch{{Mark: 0x80000, Mask: 0xff0000}},
 				redirectIPv4:   netip.MustParsePrefix("127.0.0.0/8"),
 				redirectIPv6:   netip.MustParsePrefix("fd00::/64"),
 				enableIPv6:     true,
