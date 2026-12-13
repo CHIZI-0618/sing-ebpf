@@ -88,6 +88,7 @@ const (
 )
 
 const tcFlagSharedIPv6 = 1 << 18
+const tcFlagBypassMark = 1 << 19
 const (
 	tcFlagLocalBypassPort  = 1 << 20
 	tcFlagSharedBypassPort = 1 << 21
@@ -165,8 +166,11 @@ type tcControl struct {
 	NetworkGeneration uint32
 	DeliveryMAC       MACAddress
 	Reserved          uint16
-	BypassMarkCount   uint32
-	BypassMarks       [MaxBypassMarks]MarkMatch
+}
+
+type tcBypassPolicy struct {
+	Count uint32
+	Marks [MaxBypassMarks]MarkMatch
 }
 
 type tcRuntime struct {
@@ -206,6 +210,9 @@ type TCBackend struct {
 	programsExposed     bool
 	control             tcControl
 	controlMapFD        int
+	bypassPolicy        tcBypassPolicy
+	bypassPolicyMap     *CiliumEBPF.Map
+	bypassPolicyPending bool
 	flowStore           tcFlowStore
 	selfMapExternal     bool
 	selfStorageExternal bool
@@ -282,6 +289,7 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	memlockErr := raiseMemlockLimit()
 	mapOverrides := map[string]mapSpecOverride{
 		"tc_control":             {name: "sb_tc_ctl", mapType: CiliumEBPF.Array, maxEntries: 1},
+		"tc_bypass_marks":        {name: "sb_tc_byp_mark", mapType: CiliumEBPF.Array, maxEntries: 1},
 		"tc_listener_sockets":    {name: "sb_tc_listen", mapType: CiliumEBPF.SockMap, maxEntries: 4},
 		"tc_assignment":          {name: "sb_tc_assign", mapType: CiliumEBPF.Hash, maxEntries: config.AssignmentCapacity, flags: bpfFlagNoPrealloc},
 		"tc_udp_lookup":          {name: "sb_tc_udplook", mapType: CiliumEBPF.Hash, maxEntries: config.AssignmentCapacity, flags: bpfFlagNoPrealloc},
@@ -306,7 +314,7 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	addForceMapOverrides(mapOverrides, "tc_local", "sb_tc_lforce", policy.localForce)
 	addForceMapOverrides(mapOverrides, "tc_shared", "sb_tc_sforce", policy.sharedForce)
 	setMapMetadata(mapOverrides, mapMetadata{category: MapCategoryConfiguredPolicy},
-		"tc_uid_policy", "tc_local_bypass_ipv4", "tc_local_bypass_ipv6",
+		"tc_bypass_marks", "tc_uid_policy", "tc_local_bypass_ipv4", "tc_local_bypass_ipv6",
 		"tc_shared_bypass_ipv4", "tc_shared_bypass_ipv6", "tc_include_source_ipv4",
 		"tc_include_source_ipv6", "tc_exclude_source_ipv4", "tc_exclude_source_ipv6",
 		"tc_include_source_mac", "tc_exclude_source_mac", "tc_host_ipv4", "tc_host_ipv6",
@@ -365,10 +373,11 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		RoutingMark:       config.RoutingMark,
 		ListenerPort:      config.ListenerPort,
 		NetworkGeneration: networkGeneration,
-		BypassMarkCount:   uint32(len(bypassMarks)),
 	}
-	for index, rule := range bypassMarks {
-		controlValue.BypassMarks[index] = rule
+	bypassPolicy := tcBypassPolicy{Count: uint32(len(bypassMarks))}
+	copy(bypassPolicy.Marks[:], bypassMarks)
+	if len(bypassMarks) > 0 {
+		controlValue.Flags |= tcFlagBypassMark
 	}
 	if len(includeIPv4)+len(includeIPv6) > 0 {
 		controlValue.Flags |= 1 << 12
@@ -395,11 +404,14 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		controlValue.Flags |= tcFlagSharedBypassIPv6
 	}
 	backend := &TCBackend{
-		selections:     selections,
-		runtime:        &tcRuntime{maps: maps, mapMetadata: mapMetadataFromOverrides(mapOverrides), programs: loadedPrograms},
-		tcpListenerMap: config.EnableTCP && !legacyTCP,
-		control:        controlValue,
-		controlMapFD:   maps["tc_control"].FD(),
+		selections:          selections,
+		runtime:             &tcRuntime{maps: maps, mapMetadata: mapMetadataFromOverrides(mapOverrides), programs: loadedPrograms},
+		tcpListenerMap:      config.EnableTCP && !legacyTCP,
+		control:             controlValue,
+		controlMapFD:        maps["tc_control"].FD(),
+		bypassPolicy:        bypassPolicy,
+		bypassPolicyMap:     maps["tc_bypass_marks"],
+		bypassPolicyPending: true,
 		flowStore: tcFlowStore{
 			assignment: tcAssignmentStore{
 				mapFD:       maps["tc_assignment"].FD(),
@@ -654,6 +666,12 @@ func (b *TCBackend) invalidateLocked(operation string, cause error) error {
 
 func (b *TCBackend) updateControlLocked() error {
 	key := uint32(0)
+	if b.bypassPolicyPending {
+		if err := b.bypassPolicyMap.Put(key, b.bypassPolicy); err != nil {
+			return eBPFOperationError("update TC eBPF bypass mark policy", err)
+		}
+		b.bypassPolicyPending = false
+	}
 	if err := updateMap(b.controlMapFD, unsafe.Pointer(&key), unsafe.Pointer(&b.control)); err != nil {
 		return eBPFOperationError("update TC eBPF control", err)
 	}

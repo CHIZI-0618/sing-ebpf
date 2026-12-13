@@ -119,6 +119,30 @@ func (b *CgroupBackend) loadCgroupObjectPrograms() ([]*CiliumEBPF.Program, error
 }
 
 func cgroupLoadSpec(runtimeState *cgroupRuntime) func() (*CiliumEBPF.CollectionSpec, error) {
+	if runtimeState.bypass_marks {
+		if runtimeState.direct_tgid {
+			if runtimeState.sk_storage {
+				if runtimeState.coarse_time_supported {
+					return loadCgroupTGIDMarkStorageCoarse
+				}
+				return loadCgroupTGIDMarkStorage
+			}
+			if runtimeState.coarse_time_supported {
+				return loadCgroupTGIDMarkCoarse
+			}
+			return loadCgroupTGIDMark
+		}
+		if runtimeState.sk_storage {
+			if runtimeState.coarse_time_supported {
+				return loadCgroupMarkStorageCoarse
+			}
+			return loadCgroupMarkStorage
+		}
+		if runtimeState.coarse_time_supported {
+			return loadCgroupMarkCoarse
+		}
+		return loadCgroupMark
+	}
 	if runtimeState.direct_tgid {
 		if runtimeState.sk_storage {
 			if runtimeState.coarse_time_supported {

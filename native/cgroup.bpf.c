@@ -95,8 +95,10 @@ static long (*map_update)(void *map, const void *key, const void *value, __u64 f
     (void *)BPF_FUNC_map_update_elem;
 static long (*map_delete)(void *map, const void *key) = (void *)BPF_FUNC_map_delete_elem;
 static __u64 (*get_socket_cookie)(void *ctx) = (void *)BPF_FUNC_get_socket_cookie;
+#ifdef SB_EBPF_CGROUP_MARK_BYPASS
 static long (*bpf_getsockopt)(void *bpf_socket, int level, int optname, void *optval, int optlen) =
     (void *)BPF_FUNC_getsockopt;
+#endif
 #ifdef SB_EBPF_USE_SK_STORAGE
 static void *(*sk_storage_get)(void *map, void *sk, void *value, __u64 flags) =
     (void *)BPF_FUNC_sk_storage_get;
@@ -187,6 +189,7 @@ INLINE bool is_direct_self_bypassed(const struct sb_ebpf_cgroup_control *config)
 }
 
 INLINE bool mark_bypassed(struct bpf_sock_addr *ctx, const struct sb_ebpf_cgroup_control *config) {
+#ifdef SB_EBPF_CGROUP_MARK_BYPASS
     if ((config->flags & SB_EBPF_CGROUP_FLAG_BYPASS_MARK) == 0U) return false;
     __u32 count = config->bypass_mark_count;
     if (count == 0U) return false;
@@ -201,6 +204,11 @@ INLINE bool mark_bypassed(struct bpf_sock_addr *ctx, const struct sb_ebpf_cgroup
         }
     }
     return false;
+#else
+    (void)ctx;
+    (void)config;
+    return false;
+#endif
 }
 
 INLINE bool uid_bypassed(const struct sb_ebpf_cgroup_control *config) {

@@ -70,18 +70,29 @@ func TestCgroupBypassMarkFailurePrecedesCgroupMutation(t *testing.T) {
 }
 
 func TestCgroupBypassMarkObjectInstructions(t *testing.T) {
-	for name, load := range map[string]func() (*CiliumEBPF.CollectionSpec, error){
-		"normal":              loadCgroup,
-		"coarse":              loadCgroupCoarse,
-		"storage":             loadCgroupStorage,
-		"storage_coarse":      loadCgroupStorageCoarse,
-		"tgid":                loadCgroupTGID,
-		"tgid_coarse":         loadCgroupTGIDCoarse,
-		"tgid_storage":        loadCgroupTGIDStorage,
-		"tgid_storage_coarse": loadCgroupTGIDStorageCoarse,
+	for name, variant := range map[string]struct {
+		load func() (*CiliumEBPF.CollectionSpec, error)
+		mark bool
+	}{
+		"normal":                   {load: loadCgroup},
+		"coarse":                   {load: loadCgroupCoarse},
+		"storage":                  {load: loadCgroupStorage},
+		"storage_coarse":           {load: loadCgroupStorageCoarse},
+		"tgid":                     {load: loadCgroupTGID},
+		"tgid_coarse":              {load: loadCgroupTGIDCoarse},
+		"tgid_storage":             {load: loadCgroupTGIDStorage},
+		"tgid_storage_coarse":      {load: loadCgroupTGIDStorageCoarse},
+		"mark":                     {load: loadCgroupMark, mark: true},
+		"mark_coarse":              {load: loadCgroupMarkCoarse, mark: true},
+		"mark_storage":             {load: loadCgroupMarkStorage, mark: true},
+		"mark_storage_coarse":      {load: loadCgroupMarkStorageCoarse, mark: true},
+		"tgid_mark":                {load: loadCgroupTGIDMark, mark: true},
+		"tgid_mark_coarse":         {load: loadCgroupTGIDMarkCoarse, mark: true},
+		"tgid_mark_storage":        {load: loadCgroupTGIDMarkStorage, mark: true},
+		"tgid_mark_storage_coarse": {load: loadCgroupTGIDMarkStorageCoarse, mark: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			spec, err := load()
+			spec, err := variant.load()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -99,8 +110,8 @@ func TestCgroupBypassMarkObjectInstructions(t *testing.T) {
 				case strings.HasPrefix(program.SectionName, "cgroup/connect"),
 					strings.HasPrefix(program.SectionName, "cgroup/sendmsg"):
 					checkedConnectSendmsg++
-					if !hasGetsockopt {
-						t.Fatalf("connect/sendmsg program %s (%s) missing bpf_getsockopt call", symbol, program.SectionName)
+					if hasGetsockopt != variant.mark {
+						t.Fatalf("connect/sendmsg program %s (%s) getsockopt=%v, want %v", symbol, program.SectionName, hasGetsockopt, variant.mark)
 					}
 				case strings.HasPrefix(program.SectionName, "cgroup/recvmsg"):
 					checkedRecvmsg++

@@ -18,6 +18,7 @@ import (
 const (
 	TCStorageMapTcAssignment                            = "tc_assignment"
 	TCStorageMapTcAssignmentClaim                       = "tc_assignment_claim"
+	TCStorageMapTcBypassMarks                           = "tc_bypass_marks"
 	TCStorageMapTcControl                               = "tc_control"
 	TCStorageMapTcExcludeSourceIpv4                     = "tc_exclude_source_ipv4"
 	TCStorageMapTcExcludeSourceIpv6                     = "tc_exclude_source_ipv6"
@@ -125,6 +126,7 @@ type TCStorageProgramSpecs struct {
 type TCStorageMapSpecs struct {
 	TcAssignment        *ebpf.MapSpec `ebpf:"tc_assignment"`
 	TcAssignmentClaim   *ebpf.MapSpec `ebpf:"tc_assignment_claim"`
+	TcBypassMarks       *ebpf.MapSpec `ebpf:"tc_bypass_marks"`
 	TcControl           *ebpf.MapSpec `ebpf:"tc_control"`
 	TcExcludeSourceIpv4 *ebpf.MapSpec `ebpf:"tc_exclude_source_ipv4"`
 	TcExcludeSourceIpv6 *ebpf.MapSpec `ebpf:"tc_exclude_source_ipv6"`
@@ -182,6 +184,7 @@ func (o *TCStorageObjects) Close() error {
 type TCStorageMaps struct {
 	TcAssignment        *ebpf.Map `ebpf:"tc_assignment"`
 	TcAssignmentClaim   *ebpf.Map `ebpf:"tc_assignment_claim"`
+	TcBypassMarks       *ebpf.Map `ebpf:"tc_bypass_marks"`
 	TcControl           *ebpf.Map `ebpf:"tc_control"`
 	TcExcludeSourceIpv4 *ebpf.Map `ebpf:"tc_exclude_source_ipv4"`
 	TcExcludeSourceIpv6 *ebpf.Map `ebpf:"tc_exclude_source_ipv6"`
@@ -215,6 +218,7 @@ func (m *TCStorageMaps) Close() error {
 	return _TCStorageClose(
 		m.TcAssignment,
 		m.TcAssignmentClaim,
+		m.TcBypassMarks,
 		m.TcControl,
 		m.TcExcludeSourceIpv4,
 		m.TcExcludeSourceIpv6,

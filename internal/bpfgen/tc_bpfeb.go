@@ -18,6 +18,7 @@ import (
 const (
 	TCMapTcAssignment                            = "tc_assignment"
 	TCMapTcAssignmentClaim                       = "tc_assignment_claim"
+	TCMapTcBypassMarks                           = "tc_bypass_marks"
 	TCMapTcControl                               = "tc_control"
 	TCMapTcExcludeSourceIpv4                     = "tc_exclude_source_ipv4"
 	TCMapTcExcludeSourceIpv6                     = "tc_exclude_source_ipv6"
@@ -124,6 +125,7 @@ type TCProgramSpecs struct {
 type TCMapSpecs struct {
 	TcAssignment        *ebpf.MapSpec `ebpf:"tc_assignment"`
 	TcAssignmentClaim   *ebpf.MapSpec `ebpf:"tc_assignment_claim"`
+	TcBypassMarks       *ebpf.MapSpec `ebpf:"tc_bypass_marks"`
 	TcControl           *ebpf.MapSpec `ebpf:"tc_control"`
 	TcExcludeSourceIpv4 *ebpf.MapSpec `ebpf:"tc_exclude_source_ipv4"`
 	TcExcludeSourceIpv6 *ebpf.MapSpec `ebpf:"tc_exclude_source_ipv6"`
@@ -180,6 +182,7 @@ func (o *TCObjects) Close() error {
 type TCMaps struct {
 	TcAssignment        *ebpf.Map `ebpf:"tc_assignment"`
 	TcAssignmentClaim   *ebpf.Map `ebpf:"tc_assignment_claim"`
+	TcBypassMarks       *ebpf.Map `ebpf:"tc_bypass_marks"`
 	TcControl           *ebpf.Map `ebpf:"tc_control"`
 	TcExcludeSourceIpv4 *ebpf.Map `ebpf:"tc_exclude_source_ipv4"`
 	TcExcludeSourceIpv6 *ebpf.Map `ebpf:"tc_exclude_source_ipv6"`
@@ -212,6 +215,7 @@ func (m *TCMaps) Close() error {
 	return _TCClose(
 		m.TcAssignment,
 		m.TcAssignmentClaim,
+		m.TcBypassMarks,
 		m.TcControl,
 		m.TcExcludeSourceIpv4,
 		m.TcExcludeSourceIpv6,

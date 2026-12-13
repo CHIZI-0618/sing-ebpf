@@ -88,19 +88,35 @@ var loadTCStorage = BPFGen.LoadTCStorage
 
 var loadCgroup = BPFGen.LoadCgroup
 
+var loadCgroupMark = BPFGen.LoadCgroupMark
+
 var loadCgroupStorage = BPFGen.LoadCgroupStorage
+
+var loadCgroupMarkStorage = BPFGen.LoadCgroupMarkStorage
 
 var loadCgroupStorageCoarse = BPFGen.LoadCgroupStorageCoarse
 
+var loadCgroupMarkStorageCoarse = BPFGen.LoadCgroupMarkStorageCoarse
+
 var loadCgroupCoarse = BPFGen.LoadCgroupCoarse
+
+var loadCgroupMarkCoarse = BPFGen.LoadCgroupMarkCoarse
 
 var loadCgroupTGID = BPFGen.LoadCgroupTGID
 
+var loadCgroupTGIDMark = BPFGen.LoadCgroupTGIDMark
+
 var loadCgroupTGIDStorage = BPFGen.LoadCgroupTGIDStorage
+
+var loadCgroupTGIDMarkStorage = BPFGen.LoadCgroupTGIDMarkStorage
 
 var loadCgroupTGIDStorageCoarse = BPFGen.LoadCgroupTGIDStorageCoarse
 
+var loadCgroupTGIDMarkStorageCoarse = BPFGen.LoadCgroupTGIDMarkStorageCoarse
+
 var loadCgroupTGIDCoarse = BPFGen.LoadCgroupTGIDCoarse
+
+var loadCgroupTGIDMarkCoarse = BPFGen.LoadCgroupTGIDMarkCoarse
 
 var loadSharedNetwork = BPFGen.LoadSharedNetwork
 

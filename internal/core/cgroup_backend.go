@@ -107,6 +107,7 @@ type cgroupRuntime struct {
 	bypass_ipv4_policy     bool
 	bypass_ipv6_policy     bool
 	bypass_port_policy     bool
+	bypass_marks           bool
 }
 
 type CgroupBackend struct {
@@ -280,6 +281,7 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 		bypass_ipv4_policy:       len(policy.localInitialBypass.ipv4) > 0,
 		bypass_ipv6_policy:       len(policy.localInitialBypass.ipv6) > 0,
 		bypass_port_policy:       len(policy.localBypassPortEntries) > 0,
+		bypass_marks:             len(bypassMarks) > 0,
 		socket_release_supported: socketReleaseSupported,
 		sk_storage:               skStorage,
 		coarse_time_supported:    coarseTimeSupported,
