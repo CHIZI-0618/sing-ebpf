@@ -185,6 +185,9 @@ _Static_assert(__builtin_offsetof(struct sb_tc_control, listener_port) == 16,
     "sb_tc_control listener_port ABI offset");
 _Static_assert(__builtin_offsetof(struct sb_tc_control, network_generation) == 20,
     "sb_tc_control network generation ABI offset");
+_Static_assert(sizeof(struct sb_tc_bypass_policy) == 132, "sb_tc_bypass_policy ABI size");
+_Static_assert(__builtin_offsetof(struct sb_tc_bypass_policy, marks) == 4,
+    "sb_tc_bypass_policy marks ABI offset");
 _Static_assert(sizeof(struct sb_tc_assign_key) == 44, "sb_tc_assign_key ABI size");
 _Static_assert(sizeof(struct sb_tc_assign_value) == 40, "sb_tc_assign_value ABI size");
 _Static_assert(__builtin_offsetof(struct sb_tc_assign_value, socket_cookie) == 0,
