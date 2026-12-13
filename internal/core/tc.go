@@ -110,16 +110,24 @@ const (
 )
 
 type TCConfig struct {
-	ListenerPort       uint16
-	EnableLocal        bool
-	EnableShared       bool
-	EnableIPv4         bool
-	EnableLocalIPv6    bool
-	EnableSharedIPv6   bool
-	EnableTCP          bool
-	EnableUDP          bool
-	DeliveryInterface  uint32
-	Policy             CompiledPolicy
+	ListenerPort      uint16
+	EnableLocal       bool
+	EnableShared      bool
+	EnableIPv4        bool
+	EnableLocalIPv6   bool
+	EnableSharedIPv6  bool
+	EnableTCP         bool
+	EnableUDP         bool
+	DeliveryInterface uint32
+	Policy            CompiledPolicy
+	// BypassMarks bypass local egress packets when (skb mark & Mask) == Mark.
+	// This is an advanced opt-in policy and does not affect shared traffic.
+	BypassMarks []MarkMatch
+	// FilterNetns limits local egress interception to sockets in NetnsCookie.
+	// A zero cookie uses the namespace of the calling thread during preparation.
+	FilterNetns        bool
+	NetnsCookie        uint64
+	netnsCookie        uint64
 	RoutingMark        uint32
 	SelfBypassMap      *CiliumEBPF.Map
 	SelfBypassStorage  *CiliumEBPF.Map
@@ -157,6 +165,8 @@ type tcControl struct {
 	NetworkGeneration uint32
 	DeliveryMAC       MACAddress
 	Reserved          uint16
+	BypassMarkCount   uint32
+	BypassMarks       [MaxBypassMarks]MarkMatch
 }
 
 type tcRuntime struct {
@@ -244,8 +254,22 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	} else if config.AssignmentCapacity > MaxConfigurableMapCapacity {
 		return nil, E.New("invalid TC eBPF assignment map capacity: ", config.AssignmentCapacity)
 	}
+	bypassMarks, err := normalizeBypassMarks(config.BypassMarks)
+	if err != nil {
+		return nil, err
+	}
+	if len(bypassMarks) > 0 && !config.EnableLocal {
+		return nil, E.New("TC eBPF bypass marks require the local data plane")
+	}
+	if config.FilterNetns && !config.EnableLocal {
+		return nil, E.New("TC eBPF network namespace filtering requires the local data plane")
+	}
+	config.BypassMarks = bypassMarks
+	config.netnsCookie, err = prepareTCNetnsFilter(config.FilterNetns, config.NetnsCookie)
+	if err != nil {
+		return nil, err
+	}
 	policy := config.Policy
-	var err error
 	uidEntries := policy.uidEntries
 	includeIPv4, includeIPv6 := policy.includeSource.ipv4, policy.includeSource.ipv6
 	excludeIPv4, excludeIPv6 := policy.excludeSource.ipv4, policy.excludeSource.ipv6
@@ -341,6 +365,10 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		RoutingMark:       config.RoutingMark,
 		ListenerPort:      config.ListenerPort,
 		NetworkGeneration: networkGeneration,
+		BypassMarkCount:   uint32(len(bypassMarks)),
+	}
+	for index, rule := range bypassMarks {
+		controlValue.BypassMarks[index] = rule
 	}
 	if len(includeIPv4)+len(includeIPv6) > 0 {
 		controlValue.Flags |= 1 << 12
@@ -455,6 +483,7 @@ func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, 
 	} else {
 		delete(mapOverrides, "tc_self_storage")
 	}
+	loadSpec = withTCNetnsFilter(loadSpec, config.netnsCookie)
 	maps, err := loadObjectMaps(loadSpec, mapOverrides)
 	if err != nil {
 		return nil, nil, err

@@ -38,6 +38,10 @@ address rewrite. Unsupported kernels fail preparation; the library does not
 silently widen interception scope. The option is disabled by default, so
 unfiltered objects do not require the helper.
 
+`CgroupConfig.BypassMarks` optionally bypasses local sockets whose `SO_MARK`
+matches a configured `(mark, mask)` pair. This uses `bpf_getsockopt` and is
+checked before action policy; it is disabled when no rules are supplied.
+
 The TCP token map is an LRU map so abandoned attempts cannot permanently exhaust
 it. UDP uses socket-release cleanup when the optional hook is available and a
 bounded LRU variant otherwise. In the LRU variant, the recovery scheduler's
@@ -106,6 +110,15 @@ traffic is excluded using ingress-interface metadata. Shared traffic is selected
 at configured ingress interfaces. Both cross an owned delivery link into a
 private network namespace, where transparent listeners receive the original
 TCP/UDP IP addresses and ports.
+
+`TCConfig.BypassMarks` matches `skb->mark` on local egress and bypasses before
+packet parsing or action policy. It does not apply to shared ingress traffic.
+`TCConfig.FilterNetns` can restrict local egress to sockets whose namespace
+cookie matches the configured listener namespace. The guard uses the originating
+socket (`skb->sk`), not the private delivery namespace, and is inserted only
+when requested. It requires `bpf_get_netns_cookie` for TC classifiers and
+`SO_NETNS_COOKIE`; unsupported kernels fail preparation rather than widening
+the selected scope.
 
 ### Namespace and delivery
 

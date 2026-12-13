@@ -32,7 +32,8 @@ const (
 	originalDestinationFlagConnectedUDP      = 1
 	udpFlowActionProxy                       = 1
 	udpFlowActionBypass                      = 2
-	MaxCgroupBypassMarks                     = 16
+	MaxBypassMarks                           = 16
+	MaxCgroupBypassMarks                     = MaxBypassMarks
 )
 
 const (
@@ -134,12 +135,12 @@ func CompactSharedPacketRewriteMapCapacity() SharedPacketRewriteMapCapacity {
 }
 
 type CgroupConfig struct {
-	Path           string
+	Path string
 	// FilterNetns limits interception to sockets in the listener namespace.
 	// NetnsCookie may supply the listener cookie; zero uses the caller's current
 	// namespace. False retains the legacy scope.
-	FilterNetns    bool
-	NetnsCookie    uint64
+	FilterNetns bool
+	NetnsCookie uint64
 	// BypassMarks bypasses sockets in cgroup connect/sendmsg hooks when
 	// (SO_MARK & Mask) == Mark. Checked ahead of regular ActionPolicy rules
 	// without affecting recvmsg address restoration.

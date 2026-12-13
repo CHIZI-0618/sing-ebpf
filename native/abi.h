@@ -36,11 +36,14 @@
 #define SB_EBPF_CGROUP_FLAG_BYPASS_MARK (1U << 19U)
 
 #define SB_EBPF_CGROUP_MAX_BYPASS_MARKS 16U
+#define SB_EBPF_MAX_BYPASS_MARKS SB_EBPF_CGROUP_MAX_BYPASS_MARKS
 
 struct sb_ebpf_mark_match {
     __u32 mark;
     __u32 mask;
 };
+
+_Static_assert(sizeof(struct sb_ebpf_mark_match) == 8U, "unexpected eBPF mark match ABI");
 
 struct sb_ebpf_cgroup_control {
     __u32 flags;

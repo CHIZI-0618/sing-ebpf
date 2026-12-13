@@ -15,7 +15,7 @@ var probeCgroupGetsockopt = func() error {
 	return features.HaveProgramHelper(CiliumEBPF.CGroupSockAddr, asm.FnGetsockopt)
 }
 
-func normalizeCgroupBypassMarks(rules []MarkMatch) ([]MarkMatch, error) {
+func normalizeBypassMarks(rules []MarkMatch) ([]MarkMatch, error) {
 	if len(rules) == 0 {
 		return nil, nil
 	}
@@ -23,10 +23,10 @@ func normalizeCgroupBypassMarks(rules []MarkMatch) ([]MarkMatch, error) {
 	seen := make(map[MarkMatch]struct{}, len(rules))
 	for _, rule := range rules {
 		if rule.Mask == 0 {
-			return nil, E.New("invalid eBPF cgroup bypass mark: mask must be non-zero")
+			return nil, E.New("invalid eBPF bypass mark: mask must be non-zero")
 		}
 		if rule.Mark&^rule.Mask != 0 {
-			return nil, E.New("invalid eBPF cgroup bypass mark: mark has bits outside mask")
+			return nil, E.New("invalid eBPF bypass mark: mark has bits outside mask")
 		}
 		if _, exists := seen[rule]; exists {
 			continue
@@ -35,13 +35,13 @@ func normalizeCgroupBypassMarks(rules []MarkMatch) ([]MarkMatch, error) {
 		normalized = append(normalized, rule)
 	}
 	if len(normalized) > MaxCgroupBypassMarks {
-		return nil, E.New("eBPF cgroup bypass mark policy exceeds maximum entries: ", len(normalized), " > ", MaxCgroupBypassMarks)
+		return nil, E.New("eBPF bypass mark policy exceeds maximum entries: ", len(normalized), " > ", MaxBypassMarks)
 	}
 	return normalized, nil
 }
 
 func prepareCgroupBypassMarks(rules []MarkMatch) ([]MarkMatch, error) {
-	normalized, err := normalizeCgroupBypassMarks(rules)
+	normalized, err := normalizeBypassMarks(rules)
 	if err != nil || len(normalized) == 0 {
 		return normalized, err
 	}

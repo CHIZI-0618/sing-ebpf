@@ -4,9 +4,12 @@ package core
 
 import (
 	"context"
+	"errors"
 	"net"
+	"net/netip"
 	"testing"
 
+	CiliumEBPF "github.com/cilium/ebpf"
 	"golang.org/x/sys/unix"
 )
 
@@ -107,6 +110,104 @@ func TestTCIsolatedVerifierIntegration(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestTCLocalMarkAndNetnsFilterVerifierIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "load local TC mark and network namespace filters")
+	if err := probeTCNetnsCookie(); errors.Is(err, CiliumEBPF.ErrNotSupported) {
+		t.Skip("kernel lacks bpf_get_netns_cookie for TC classifiers")
+	} else if err != nil {
+		t.Fatalf("probe bpf_get_netns_cookie for TC: %v", err)
+	}
+	cookie, err := currentNetnsCookie()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := CompileActionPolicy(ActionPolicy{Local: ActionScope{Default: DecisionIntercept}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := PrepareTC(TCConfig{
+		ListenerPort: 65530,
+		EnableLocal:  true,
+		EnableIPv4:   true,
+		EnableTCP:    true,
+		Policy:       policy,
+		BypassMarks:  []MarkMatch{{Mark: 0x40000000, Mask: 0xf0000000}},
+		FilterNetns:  true,
+		NetnsCookie:  cookie,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = backend.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTCLocalBypassMarkProgramRunIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "run local TC mark bypass in the kernel")
+	requireTCSocketAssignment(t)
+	policy, err := CompileActionPolicy(ActionPolicy{Local: ActionScope{Default: DecisionIntercept}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := PrepareTC(TCConfig{
+		ListenerPort:      65530,
+		EnableLocal:       true,
+		EnableIPv4:        true,
+		EnableTCP:         true,
+		DeliveryInterface: 1,
+		Policy:            policy,
+		BypassMarks:       []MarkMatch{{Mark: 0x40000000, Mask: 0xf0000000}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+	if err = backend.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	program := backend.LocalEgressProgram(TCLinkFramingEthernet)
+	packet := testIPv4TCPPacket(netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("198.51.100.10"), 53000, 443)
+	for _, test := range []struct {
+		name string
+		mark uint32
+		want uint32
+	}{
+		{name: "matched mark bypasses", mark: 0x4abc1234, want: testTCActUnspec},
+		{name: "unmatched mark follows policy", mark: 0x1abc1234, want: testTCActRedirect},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			context := tcTestRunContext{Mark: test.mark}
+			options := &CiliumEBPF.RunOptions{Data: packet, DataOut: make([]byte, len(packet)+256), Context: context}
+			action, runErr := program.Run(options)
+			if runErr != nil {
+				t.Fatal(runErr)
+			}
+			if action != test.want {
+				t.Fatalf("TC action=%d, want %d", action, test.want)
+			}
+		})
+	}
+}
+
+// tcTestRunContext matches the input prefix of the kernel's __sk_buff test-run
+// context through tc_index. The test varies only mark; all other fields remain
+// zero so the packet is treated as local egress.
+type tcTestRunContext struct {
+	Len            uint32
+	PacketType     uint32
+	Mark           uint32
+	QueueMapping   uint32
+	Protocol       uint32
+	VLANPresent    uint32
+	VLANTCI        uint32
+	VLANProto      uint32
+	Priority       uint32
+	IngressIfindex uint32
+	Ifindex        uint32
+	TCIndex        uint32
 }
 
 func TestTCPListenerMixedLookupModeIntegration(t *testing.T) {

@@ -90,6 +90,10 @@ const (
 
 const MaxCgroupBypassMarks = core.MaxCgroupBypassMarks
 
+// MaxBypassMarks is the maximum number of fwmark bypass rules accepted by
+// cgroup and TC local data planes.
+const MaxBypassMarks = core.MaxBypassMarks
+
 const (
 	UDPSocketReclaimNotRequired      = core.UDPSocketReclaimNotRequired
 	UDPSocketReclaimForeignNamespace = core.UDPSocketReclaimForeignNamespace
@@ -284,7 +288,7 @@ type CgroupConfig struct {
 	// NetnsCookie can be obtained via SO_NETNS_COOKIE on an actual listener.
 	// Zero selects the calling thread's current namespace via a temporary socket.
 	// Ignored unless FilterNetns is enabled.
-	NetnsCookie  uint64
+	NetnsCookie uint64
 	// BypassMarks bypasses sockets in cgroup connect/sendmsg hooks when
 	// (SO_MARK & Mask) == Mark. Checked ahead of regular ActionPolicy rules
 	// without affecting recvmsg address restoration.
@@ -338,16 +342,23 @@ func AttachProcessTracker(config ProcessTrackerConfig) (*ProcessTracker, error) 
 
 type TCConfig struct {
 	// TCP and UDP preserve their tuples in a required private listener namespace.
-	ListenerPort       uint16
-	EnableLocal        bool
-	EnableShared       bool
-	EnableIPv4         bool
-	EnableLocalIPv6    bool
-	EnableSharedIPv6   bool
-	EnableTCP          bool
-	EnableUDP          bool
-	DeliveryInterface  uint32
-	Policy             CompiledPolicy
+	ListenerPort      uint16
+	EnableLocal       bool
+	EnableShared      bool
+	EnableIPv4        bool
+	EnableLocalIPv6   bool
+	EnableSharedIPv6  bool
+	EnableTCP         bool
+	EnableUDP         bool
+	DeliveryInterface uint32
+	Policy            CompiledPolicy
+	// BypassMarks bypass local egress packets when (skb mark & Mask) == Mark.
+	// This advanced policy has no effect on shared traffic.
+	BypassMarks []MarkMatch
+	// FilterNetns limits local interception to sockets in NetnsCookie. If the
+	// cookie is zero, PrepareTC uses the caller's current network namespace.
+	FilterNetns        bool
+	NetnsCookie        uint64
 	RoutingMark        uint32
 	SelfBypass         *SelfBypass
 	TrackProcess       bool
@@ -372,6 +383,9 @@ func PrepareTC(config TCConfig) (*TCBackend, error) {
 		EnableUDP:          config.EnableUDP,
 		DeliveryInterface:  config.DeliveryInterface,
 		Policy:             config.Policy,
+		BypassMarks:        config.BypassMarks,
+		FilterNetns:        config.FilterNetns,
+		NetnsCookie:        config.NetnsCookie,
 		RoutingMark:        config.RoutingMark,
 		TrackProcess:       config.TrackProcess,
 		ICMPEchoReply:      config.ICMPEchoReply,

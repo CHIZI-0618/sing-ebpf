@@ -18,7 +18,7 @@ func TestTCABI(t *testing.T) {
 	if offset := unsafe.Offsetof(tcReturnValue{}.DestinationMAC); offset != 30 {
 		t.Fatalf("unexpected TC return MAC offset: %d", offset)
 	}
-	if size := unsafe.Sizeof(tcControl{}); size != 32 {
+	if size := unsafe.Sizeof(tcControl{}); size != 164 {
 		t.Fatalf("unexpected TC control size: %d", size)
 	}
 	if offset := unsafe.Offsetof(tcControl{}.RoutingMark); offset != 12 {
@@ -32,6 +32,12 @@ func TestTCABI(t *testing.T) {
 	}
 	if offset := unsafe.Offsetof(tcControl{}.NetworkGeneration); offset != 20 {
 		t.Fatalf("unexpected TC network generation offset: %d", offset)
+	}
+	if offset := unsafe.Offsetof(tcControl{}.BypassMarkCount); offset != 32 {
+		t.Fatalf("unexpected TC bypass mark count offset: %d", offset)
+	}
+	if offset := unsafe.Offsetof(tcControl{}.BypassMarks); offset != 36 {
+		t.Fatalf("unexpected TC bypass marks offset: %d", offset)
 	}
 	if size := unsafe.Sizeof(tcAssignKey{}); size != 44 {
 		t.Fatalf("unexpected TC assignment key size: %d", size)

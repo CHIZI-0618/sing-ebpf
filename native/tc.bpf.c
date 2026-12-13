@@ -104,6 +104,8 @@ struct sb_tc_control {
     __u32 network_generation;
     __u8 delivery_mac[6];
     __u16 reserved;
+    __u32 bypass_mark_count;
+    struct sb_ebpf_mark_match bypass_marks[SB_EBPF_MAX_BYPASS_MARKS];
 };
 
 struct sb_tc_uid_key {
@@ -170,7 +172,7 @@ struct sb_tc_assignment_claim {
 };
 
 
-_Static_assert(sizeof(struct sb_tc_control) == 32, "sb_tc_control ABI size");
+_Static_assert(sizeof(struct sb_tc_control) == 164, "sb_tc_control ABI size");
 _Static_assert(__builtin_offsetof(struct sb_tc_control, delivery_ifindex) == 8,
     "sb_tc_control delivery_ifindex ABI offset");
 _Static_assert(__builtin_offsetof(struct sb_tc_control, routing_mark) == 12,
@@ -179,6 +181,10 @@ _Static_assert(__builtin_offsetof(struct sb_tc_control, listener_port) == 16,
     "sb_tc_control listener_port ABI offset");
 _Static_assert(__builtin_offsetof(struct sb_tc_control, network_generation) == 20,
     "sb_tc_control network generation ABI offset");
+_Static_assert(__builtin_offsetof(struct sb_tc_control, bypass_mark_count) == 32,
+    "sb_tc_control bypass mark count ABI offset");
+_Static_assert(__builtin_offsetof(struct sb_tc_control, bypass_marks) == 36,
+    "sb_tc_control bypass marks ABI offset");
 _Static_assert(sizeof(struct sb_tc_assign_key) == 44, "sb_tc_assign_key ABI size");
 _Static_assert(sizeof(struct sb_tc_assign_value) == 40, "sb_tc_assign_value ABI size");
 _Static_assert(__builtin_offsetof(struct sb_tc_assign_value, socket_cookie) == 0,
@@ -894,6 +900,17 @@ INLINE int local_egress_mark(struct __sk_buff *skb, bool ethernet, bool track_pr
     const struct sb_tc_control *control = load_control();
     if (control == 0 || control->enabled == 0U || control->delivery_ifindex == 0U) return TC_ACT_UNSPEC;
     if (skb->ingress_ifindex != 0U) return TC_ACT_UNSPEC;
+    __u32 mark_count = control->bypass_mark_count;
+    if (mark_count != 0U) {
+        if (mark_count > SB_EBPF_MAX_BYPASS_MARKS) mark_count = SB_EBPF_MAX_BYPASS_MARKS;
+#pragma clang loop unroll(full)
+        for (__u32 index = 0U; index < SB_EBPF_MAX_BYPASS_MARKS; ++index) {
+            if (index < mark_count) {
+                __u32 mask = control->bypass_marks[index].mask;
+                if (mask != 0U && (skb->mark & mask) == control->bypass_marks[index].mark) return TC_ACT_UNSPEC;
+            }
+        }
+    }
     struct sb_tc_assign_key key;
     __u8 source_mac[6];
     __u8 flags = 0U;

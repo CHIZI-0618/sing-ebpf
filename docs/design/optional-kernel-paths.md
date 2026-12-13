@@ -6,32 +6,32 @@ minimum kernel requirements described in [platforms](../platforms.md).
 
 ## Socket marks
 
-`SO_MARK` is useful when one component owns the routing mark namespace and can
-set a mark before the first packet. It is not a generally safe Android
-self-bypass identity:
+`SO_MARK` is an opt-in local bypass policy for integrations that own or
+coordinate their routing mark namespace. sing-ebpf neither allocates nor
+changes packet marks. The caller supplies `(mark, mask)` rules and is
+responsible for avoiding conflicts with netd, policy routing, firewall rules,
+and other transparent-proxy software. No default mark is safe across Linux and
+Android:
 
 - AOSP netd's `Fwmark` uses bits 0–15 for the network ID, bits 16–20 for
   selection, VPN protection, permission and billing state, bits 29–30 for
   vendor use, and bit 31 for ingress CPU wakeup. Bits at either end are
   therefore not implicitly free. Device vendors can assign the remaining
   reserved bits as well.
-- `SO_MARK` writes a complete value. A consumer that does not own the mark
-  namespace must preserve unrelated bits and coordinate its mask with routing
-  rules, netd and other transparent-proxy software.
-- A packet mark is visible naturally at TC, but it does not identify a socket
-  at every cgroup connect hook. Making it the common self-bypass path would add
-  a different lookup or helper to the cgroup path.
+- Cgroup socket-address programs read `SO_MARK` with `bpf_getsockopt`; TC local
+  egress classifiers match the packet's `skb->mark`. The policy is evaluated
+  before ordinary local interception rules and does not apply to shared or
+  forwarded traffic.
+- Cgroup requires the `bpf_getsockopt` helper for socket-address programs.
+  TC mark matching reads an existing skb field and adds no helper requirement.
 - Accepted sockets inherit a listener mark. Clearing or preserving it must be
   part of listener ownership, not an incidental packet operation.
 
-Projects such as honk-android can use a configured bypass mark because they own
-the corresponding routing policy. sing-ebpf does not. A future experiment may
-accept an explicitly reserved `(value, mask)` from an integrating application,
-verify that it does not overlap that application's routing mark, and enable it
-only for TC. It must remain below cgroup TGID/address and socket-storage
-identity in the selection order, report the selected mask, and fall back on any
-socket-option, object-load or policy-install failure. No hard-coded low or high
-bit is safe enough for a library default.
+The explicit policy is separate from self-bypass identity and does not alter
+the self-bypass backend selection. Integrations should document the selected
+mark and mask alongside their routing rules. With no rules, TC checks only the
+zero count and does not read the packet mark or iterate the rule array; cgroup
+does not call `bpf_getsockopt`.
 
 ## UDP destroy notifications
 

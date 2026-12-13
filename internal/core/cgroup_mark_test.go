@@ -13,11 +13,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestNormalizeCgroupBypassMarks(t *testing.T) {
+func TestNormalizeBypassMarks(t *testing.T) {
 	tailscale := MarkMatch{Mark: 0x80000, Mask: 0xff0000}
 	exact := MarkMatch{Mark: 0xff, Mask: 0xffffffff}
 
-	got, err := normalizeCgroupBypassMarks([]MarkMatch{tailscale, exact, tailscale})
+	got, err := normalizeBypassMarks([]MarkMatch{tailscale, exact, tailscale})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestNormalizeCgroupBypassMarks(t *testing.T) {
 		t.Fatalf("normalized = %+v, want %+v", got, want)
 	}
 
-	if got, err = normalizeCgroupBypassMarks(nil); err != nil || len(got) != 0 {
+	if got, err = normalizeBypassMarks(nil); err != nil || len(got) != 0 {
 		t.Fatalf("empty rules = %+v, err=%v", got, err)
 	}
 
@@ -39,18 +39,18 @@ func TestNormalizeCgroupBypassMarks(t *testing.T) {
 		{name: "mark bits outside mask", rule: MarkMatch{Mark: 0x80001, Mask: 0xff0000}},
 	} {
 		t.Run(invalid.name, func(t *testing.T) {
-			if _, err := normalizeCgroupBypassMarks([]MarkMatch{invalid.rule}); err == nil {
+			if _, err := normalizeBypassMarks([]MarkMatch{invalid.rule}); err == nil {
 				t.Fatalf("expected error for %+v", invalid.rule)
 			}
 		})
 	}
 
-	tooMany := make([]MarkMatch, MaxCgroupBypassMarks+1)
+	tooMany := make([]MarkMatch, MaxBypassMarks+1)
 	for i := range tooMany {
 		tooMany[i] = MarkMatch{Mark: uint32(i + 1), Mask: 0xffffffff}
 	}
-	if _, err := normalizeCgroupBypassMarks(tooMany); err == nil {
-		t.Fatalf("expected error when exceeding MaxCgroupBypassMarks (%d)", MaxCgroupBypassMarks)
+	if _, err := normalizeBypassMarks(tooMany); err == nil {
+		t.Fatalf("expected error when exceeding MaxBypassMarks (%d)", MaxBypassMarks)
 	}
 }
 
