@@ -364,44 +364,47 @@ func testCgroupBypassMarkRoundTrip(t *testing.T, udp bool) {
 						t.Fatalf("intercepted UDP send (connected=%v mark=%#x): %v", connected, mark, err)
 					}
 					buf := make([]byte, 128)
+					control := make([]byte, 128)
 					var token netip.AddrPort
 					var clientAddr *net.UDPAddr
+					n, controlN, _, source, err := proxyUDP.ReadMsgUDP(buf, control)
+					if err != nil {
+						_ = client.Close()
+						t.Fatalf("proxy UDP read (connected=%v mark=%#x): %v", connected, mark, err)
+					}
+					if string(buf[:n]) != "proxy-udp" {
+						t.Fatalf("proxy UDP payload = %q", buf[:n])
+					}
 					if v6 {
-						n, cm, src, err := ipv6.NewPacketConn(proxyUDP).ReadFrom(buf)
+						var message ipv6.ControlMessage
+						err = message.Parse(control[:controlN])
 						if err != nil {
-							_ = client.Close()
-							t.Fatalf("proxy UDP6 read (connected=%v mark=%#x): %v", connected, mark, err)
+							t.Fatalf("parse proxy UDP6 control message: %v", err)
 						}
-						if string(buf[:n]) != "proxy-udp" {
-							t.Fatalf("proxy UDP6 payload = %q", buf[:n])
-						}
-						if cm == nil || len(cm.Dst) == 0 {
+						if len(message.Dst) == 0 {
 							t.Fatal("proxy UDP6 packet is missing destination control message")
 						}
-						dstAddr, ok := netip.AddrFromSlice(cm.Dst)
+						dstAddr, ok := netip.AddrFromSlice(message.Dst)
 						if !ok || !redirectPrefix.Contains(dstAddr) {
-							t.Fatalf("proxy UDP6 destination control message = %v, want token in %v", cm.Dst, redirectPrefix)
+							t.Fatalf("proxy UDP6 destination control message = %v, want token in %v", message.Dst, redirectPrefix)
 						}
 						token = netip.AddrPortFrom(dstAddr, proxyPort)
-						clientAddr = src.(*net.UDPAddr)
+						clientAddr = source
 					} else {
-						n, cm, src, err := ipv4.NewPacketConn(proxyUDP).ReadFrom(buf)
+						var message ipv4.ControlMessage
+						err = message.Parse(control[:controlN])
 						if err != nil {
-							_ = client.Close()
-							t.Fatalf("proxy UDP4 read (connected=%v mark=%#x): %v", connected, mark, err)
+							t.Fatalf("parse proxy UDP4 control message: %v", err)
 						}
-						if string(buf[:n]) != "proxy-udp" {
-							t.Fatalf("proxy UDP4 payload = %q", buf[:n])
-						}
-						if cm == nil || len(cm.Dst) == 0 {
+						if len(message.Dst) == 0 {
 							t.Fatal("proxy UDP4 packet is missing destination control message")
 						}
-						dstAddr, ok := netip.AddrFromSlice(cm.Dst)
+						dstAddr, ok := netip.AddrFromSlice(message.Dst)
 						if !ok || !redirectPrefix.Contains(dstAddr) {
-							t.Fatalf("proxy UDP4 destination control message = %v, want token in %v", cm.Dst, redirectPrefix)
+							t.Fatalf("proxy UDP4 destination control message = %v, want token in %v", message.Dst, redirectPrefix)
 						}
 						token = netip.AddrPortFrom(dstAddr.Unmap(), proxyPort)
-						clientAddr = src.(*net.UDPAddr)
+						clientAddr = source
 					}
 					orig, err := backend.LookupOriginal(core.ProtocolUDP, token)
 					if err != nil || orig.Destination != directAddr {
