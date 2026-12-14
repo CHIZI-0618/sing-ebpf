@@ -442,7 +442,7 @@ func TestUDPRecoverySchedulerReclaimRateEntersPressure(t *testing.T) {
 	}
 }
 
-func TestUDPRecoverySchedulerSkippedReclaimLeavesPressure(t *testing.T) {
+func TestUDPRecoverySchedulerSkippedReclaimRetainsPressure(t *testing.T) {
 	backend := &testUDPReclaimBackend{
 		testUDPRecoveryBackend: newTestUDPRecoveryBackend(),
 		reclaims:               make(chan uint32, 16),
@@ -459,13 +459,61 @@ func TestUDPRecoverySchedulerSkippedReclaimLeavesPressure(t *testing.T) {
 	deadline := time.Now().Add(time.Second)
 	for {
 		diagnostics := scheduler.Diagnostics()
-		if diagnostics.ReleasedSocketPressures == 1 && diagnostics.ReleasedSocketScanSkips == 1 && !diagnostics.ReleasedSocketPressure {
+		if diagnostics.ReleasedSocketPressures == 1 && diagnostics.ReleasedSocketScanSkips == 1 && diagnostics.ReleasedSocketPressure {
 			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("pressure diagnostics = %+v", diagnostics)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestUDPRecoverySchedulerBlockedReclaimBackoff(t *testing.T) {
+	backend := &testUDPReclaimBackend{
+		testUDPRecoveryBackend: newTestUDPRecoveryBackend(),
+		reclaims:               make(chan uint32, 32),
+	}
+	config := testUDPRecoverySchedule()
+	config.FallbackInterval = 10 * time.Second
+	scheduler := NewUDPRecoveryScheduler(backend, config, UDPRecoveryHooks{})
+	for _, want := range []time.Duration{10, 20, 40, 80, 160, 300, 300} {
+		backend.results = []core.UDPSocketReclaimResult{{Complete: true, Skipped: core.UDPSocketReclaimForeignNamespace}}
+		scheduler.reclaimRetryAt = time.Time{} // Advance to the next retry without sleeping.
+		if _, err := scheduler.reclaim(backend); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-backend.reclaims:
+		default:
+			t.Fatal("scheduled retry did not reach the backend")
+		}
+		if scheduler.reclaimRetryDelay != want*time.Second {
+			t.Fatalf("retry delay=%v, want %v seconds", scheduler.reclaimRetryDelay, want)
+		}
+		before := scheduler.Diagnostics()
+		for range 10 {
+			result, err := scheduler.reclaim(backend)
+			if err != nil || !result.Complete || result.Skipped != core.UDPSocketReclaimForeignNamespace {
+				t.Fatalf("blocked reclaim=%+v err=%v", result, err)
+			}
+		}
+		select {
+		case <-backend.reclaims:
+			t.Fatal("retry cooldown performed backend work")
+		default:
+		}
+		if after := scheduler.Diagnostics(); after.ReleasedSocketScanSkips != before.ReleasedSocketScanSkips {
+			t.Fatal("cooldown was counted as another namespace scan")
+		}
+	}
+	scheduler.reclaimRetryAt = time.Time{}
+	backend.results = []core.UDPSocketReclaimResult{{Complete: true}}
+	if _, err := scheduler.reclaim(backend); err != nil {
+		t.Fatal(err)
+	}
+	if !scheduler.reclaimRetryAt.IsZero() || scheduler.reclaimRetryDelay != 0 {
+		t.Fatal("successful reconciliation did not reset backoff")
 	}
 }
 

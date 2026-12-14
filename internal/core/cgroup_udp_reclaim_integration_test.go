@@ -3,10 +3,14 @@
 package core
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
+	"os/exec"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -323,6 +327,80 @@ func TestReclaimReleasedUDPSocketsSkipsUnverifiedLiveness(t *testing.T) {
 	if err != nil || !result.Complete || result.Skipped != UDPSocketReclaimNotRequired {
 		t.Fatalf("socket-release result=%+v err=%v", result, err)
 	}
+}
+
+func TestUDPDestroyReclaimsAfterNamespaceBlockedScan(t *testing.T) {
+	requireEBPFIntegration(t, "reclaim destroyed sockets despite incomplete namespace coverage")
+	// Keep a real process and socket in another netns. The process leader is
+	// visible to the conservative procfs check, unlike a temporary setns thread.
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSelfBypassHelperProcess$")
+	command.Env = append(os.Environ(), selfBypassHelperEnv+"=1")
+	command.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWNET}
+	input, err := command.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	output, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command.Stderr = os.Stderr
+	if err = command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		_ = command.Wait()
+	})
+	helper := &selfBypassTestHelper{command: command, input: input, output: bufio.NewScanner(output)}
+	foreignCookie := helper.cookie(t, false)
+	maps := newUDPReclaimTestBackend(t, false)
+	reader, err := newUDPDestroyReader(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	conn, cookie := openTestUDPSocket(t, "udp4", "127.0.0.1:0")
+	defer conn.Close()
+	live, liveCookie := openTestUDPSocket(t, "udp6", "[::1]:0")
+	defer live.Close()
+	key, liveKey := testUDPReclaimKey(t, 41011), testUDPReclaimKey(t, 41012)
+	maps.publishConnected(t, key, cookie)
+	maps.publishConnected(t, liveKey, liveCookie)
+	foreignKey := testUDPReclaimKey(t, 41013)
+	maps.publishConnected(t, foreignKey, foreignCookie)
+	result, err := maps.backend.ReclaimReleasedUDPSockets(64)
+	if err != nil || result.Skipped != UDPSocketReclaimForeignNamespace || result.Reclaimed != 0 {
+		t.Fatalf("unverified scan=%+v err=%v", result, err)
+	}
+	if err = reader.file.SetReadDeadline(time.Now().Add(socketDiagDumpTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		got, readErr := reader.Read()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if got == cookie {
+			break
+		}
+	}
+	if reclaimed, reclaimErr := maps.backend.ReclaimDestroyedUDPSocket(cookie); reclaimErr != nil || !reclaimed {
+		t.Fatalf("targeted reclaim=%v err=%v", reclaimed, reclaimErr)
+	}
+	assertTestMapEntry(t, maps.token, cookie, false, "destroyed token")
+	assertTestMapEntry(t, maps.reverse, key, false, "destroyed reverse")
+	assertTestMapEntry(t, maps.redirect, key, false, "destroyed redirect")
+	assertTestMapEntry(t, maps.recovery, key, true, "queued-packet recovery")
+	assertTestMapEntry(t, maps.token, liveCookie, true, "live token")
+	assertTestMapEntry(t, maps.reverse, liveKey, true, "live reverse")
+	assertTestMapEntry(t, maps.redirect, liveKey, true, "live redirect")
+	assertTestMapEntry(t, maps.token, foreignCookie, true, "foreign live token")
+	assertTestMapEntry(t, maps.redirect, foreignKey, true, "foreign live redirect")
 }
 
 func TestReclaimReleasedUDPSocketsBudgetProgressIntegration(t *testing.T) {

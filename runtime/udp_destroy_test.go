@@ -210,3 +210,46 @@ func TestUDPRecoveryAccountsFailedLivenessWork(t *testing.T) {
 		t.Fatalf("partial work was lost: %+v", d)
 	}
 }
+
+type testBlockedUDPDestroyBackend struct {
+	*testUDPDestroyBackend
+	checks atomic.Uint32
+}
+
+func (b *testBlockedUDPDestroyBackend) ReclaimReleasedUDPSockets(uint32) (core.UDPSocketReclaimResult, error) {
+	b.checks.Add(1)
+	return core.UDPSocketReclaimResult{Complete: true, Skipped: core.UDPSocketReclaimForeignNamespace}, nil
+}
+
+func TestUDPDestroySchedulerReclaimsWhileNamespaceScanIsBlocked(t *testing.T) {
+	backend := &testBlockedUDPDestroyBackend{testUDPDestroyBackend: newTestUDPDestroyBackend()}
+	config := testUDPRecoverySchedule()
+	config.EnableDestroyNotifications = true
+	config.FallbackInterval = time.Hour
+	config.DestroyWatchdogInterval = time.Hour
+	scheduler := NewUDPRecoveryScheduler(backend, config, UDPRecoveryHooks{})
+	scheduler.Start(t.Context(), false)
+	defer scheduler.Stop()
+	// A lost notification requests reconciliation, which finds incomplete
+	// namespace coverage. Further losses must not repeat map/procfs work.
+	backend.reader.events <- testUDPDestroyEvent{err: unix.ENOBUFS}
+	waitUDPRecoveryState(t, scheduler, func(d UDPRecoveryDiagnostics) bool {
+		return d.ReleasedSocketScanSkips == 1
+	})
+	backend.reader.events <- testUDPDestroyEvent{err: unix.ENOBUFS}
+	backend.reader.events <- testUDPDestroyEvent{cookie: 42}
+	select {
+	case cookie := <-backend.reaped:
+		if cookie != 42 {
+			t.Fatalf("reclaimed cookie=%d", cookie)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("namespace backoff blocked positive destruction evidence")
+	}
+	d := waitUDPRecoveryState(t, scheduler, func(d UDPRecoveryDiagnostics) bool {
+		return d.DestroyReclaimed == 1 && d.DestroyLossIncidents == 2
+	})
+	if backend.checks.Load() != 1 || d.ReclaimBackend != "sock_diag_destroy" {
+		t.Fatalf("repeated blocked scans=%d state=%+v", backend.checks.Load(), d)
+	}
+}

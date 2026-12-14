@@ -102,6 +102,8 @@ type UDPRecoveryScheduler struct {
 	pressureRounds    uint32
 	traversalStarted  time.Time
 	traversalReclaims uint64
+	reclaimRetryAt    time.Time
+	reclaimRetryDelay time.Duration
 }
 
 // UDPRecoveryDiagnostics separates kernel notification loss from bounded
@@ -179,6 +181,10 @@ func (s *UDPRecoveryScheduler) sweep() (core.UDPRecoverySweepResult, error) {
 }
 
 func (s *UDPRecoveryScheduler) reclaim(backend udpReleasedSocketReclaimer) (core.UDPSocketReclaimResult, error) {
+	if time.Now().Before(s.reclaimRetryAt) {
+		reason, _ := s.reclaimSkipReason.Load().(string)
+		return core.UDPSocketReclaimResult{Complete: true, Skipped: reason}, nil
+	}
 	result, err := backend.ReclaimReleasedUDPSockets(s.config.SweepBudget)
 	// Account partial work even when namespace checks skip a dump or a dump
 	// fails. Diagnostics never initiate procfs inspection or netlink I/O.
@@ -192,12 +198,21 @@ func (s *UDPRecoveryScheduler) reclaim(backend udpReleasedSocketReclaimer) (core
 	case err != nil:
 		s.reclaimFailures.Add(1)
 	case result.Skipped == core.UDPSocketReclaimNotRequired:
+		s.reclaimRetryAt, s.reclaimRetryDelay = time.Time{}, 0
 		s.leaveReclaimPressure()
 	case result.Skipped != "":
 		s.reclaimSkips.Add(1)
 		s.reclaimSkipReason.Store(result.Skipped)
-		s.leaveReclaimPressure()
+		// Repeated absence-based scans cannot help while liveness coverage
+		// is unavailable. Back off before touching maps or procfs, but keep
+		// the last pressure observation. Positive destroy events remain active.
+		s.reclaimRetryDelay = min(max(s.config.FallbackInterval, 2*s.reclaimRetryDelay),
+			max(s.config.FallbackInterval, 5*time.Minute))
+		s.reclaimRetryAt = time.Now().Add(s.reclaimRetryDelay)
+		s.traversalStarted = time.Now()
+		s.traversalReclaims = 0
 	default:
+		s.reclaimRetryAt, s.reclaimRetryDelay = time.Time{}, 0
 		s.reclaimScans.Add(1)
 		s.reclaimedSockets.Add(uint64(result.Reclaimed))
 		s.reclaimDuplicates.Add(uint64(result.Duplicates))
@@ -516,7 +531,7 @@ func (s *UDPRecoveryScheduler) runFallback(ctx context.Context) {
 				s.debug("reclaim released UDP socket state", reclaimErr)
 			}
 			complete = complete && reclaim.Complete
-			pressure = s.reclaimPressure.Load()
+			pressure = s.reclaimPressure.Load() && reclaim.Skipped == ""
 			err = reclaimErr
 		}
 		job.Finish(time.Now(), complete, pressure, err)
