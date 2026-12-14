@@ -5,15 +5,10 @@ package core
 import (
 	"slices"
 
-	CiliumEBPF "github.com/cilium/ebpf"
-	"github.com/cilium/ebpf/asm"
-	"github.com/cilium/ebpf/features"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
-var probeCgroupGetsockopt = func() error {
-	return features.HaveProgramHelper(CiliumEBPF.CGroupSockAddr, asm.FnGetsockopt)
-}
+var probeCgroupGetsockopt = probeCgroupMarkSupport
 
 func normalizeBypassMarks(rules []MarkMatch) ([]MarkMatch, error) {
 	if len(rules) == 0 {
@@ -40,13 +35,13 @@ func normalizeBypassMarks(rules []MarkMatch) ([]MarkMatch, error) {
 	return normalized, nil
 }
 
-func prepareCgroupBypassMarks(rules []MarkMatch) ([]MarkMatch, error) {
+func prepareCgroupBypassMarks(rules []MarkMatch, enableUDP, enableIPv6 bool) ([]MarkMatch, error) {
 	normalized, err := normalizeBypassMarks(rules)
 	if err != nil || len(normalized) == 0 {
 		return normalized, err
 	}
-	if err = probeCgroupGetsockopt(); err != nil {
-		return nil, E.Cause(err, "cgroup bypass mark requires bpf_getsockopt for socket-address programs (Linux 5.8+ or a backport)")
+	if err = probeCgroupGetsockopt(enableUDP, enableIPv6); err != nil {
+		return nil, E.Cause(err, "cgroup bypass mark requires bpf_getsockopt(SO_MARK) on the selected connect/sendmsg hooks (Linux 5.12+ or a backport)")
 	}
 	return normalized, nil
 }

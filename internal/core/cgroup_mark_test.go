@@ -57,7 +57,7 @@ func TestNormalizeBypassMarks(t *testing.T) {
 func TestCgroupBypassMarkFailurePrecedesCgroupMutation(t *testing.T) {
 	probe := probeCgroupGetsockopt
 	t.Cleanup(func() { probeCgroupGetsockopt = probe })
-	probeCgroupGetsockopt = func() error { return unix.EPERM }
+	probeCgroupGetsockopt = func(bool, bool) error { return unix.EPERM }
 
 	backend, err := PrepareCgroup(CgroupConfig{
 		Path:        "/does-not-exist",
@@ -66,6 +66,45 @@ func TestCgroupBypassMarkFailurePrecedesCgroupMutation(t *testing.T) {
 	})
 	if backend != nil || !errors.Is(err, unix.EPERM) || !strings.Contains(err.Error(), "bpf_getsockopt") {
 		t.Fatalf("backend=%v err=%v; expected bpf_getsockopt failure before touching cgroup", backend, err)
+	}
+}
+
+func TestPrepareCgroupBypassMarksProbesOnlyConfiguredRules(t *testing.T) {
+	probe := probeCgroupGetsockopt
+	t.Cleanup(func() { probeCgroupGetsockopt = probe })
+	calls := 0
+	probeCgroupGetsockopt = func(udp, ipv6 bool) error {
+		calls++
+		if !udp || !ipv6 {
+			t.Fatalf("probe udp=%v ipv6=%v", udp, ipv6)
+		}
+		return CiliumEBPF.ErrNotSupported
+	}
+	for _, rules := range [][]MarkMatch{nil, {{Mask: 0}}} {
+		_, _ = prepareCgroupBypassMarks(rules, true, true)
+	}
+	if calls != 0 {
+		t.Fatal("empty or invalid policy must not attach a mark probe")
+	}
+	_, err := prepareCgroupBypassMarks([]MarkMatch{{Mark: 1, Mask: 1}}, true, true)
+	if calls != 1 || !errors.Is(err, CiliumEBPF.ErrNotSupported) {
+		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+}
+
+func TestCgroupMarkProbeHooks(t *testing.T) {
+	for _, test := range []struct {
+		udp, ipv6 bool
+		want      []CiliumEBPF.AttachType
+	}{
+		{want: []CiliumEBPF.AttachType{CiliumEBPF.AttachCGroupInet4Connect}},
+		{ipv6: true, want: []CiliumEBPF.AttachType{CiliumEBPF.AttachCGroupInet4Connect, CiliumEBPF.AttachCGroupInet6Connect}},
+		{udp: true, want: []CiliumEBPF.AttachType{CiliumEBPF.AttachCGroupInet4Connect, CiliumEBPF.AttachCGroupUDP4Sendmsg}},
+		{udp: true, ipv6: true, want: []CiliumEBPF.AttachType{CiliumEBPF.AttachCGroupInet4Connect, CiliumEBPF.AttachCGroupInet6Connect, CiliumEBPF.AttachCGroupUDP4Sendmsg, CiliumEBPF.AttachCGroupUDP6Sendmsg}},
+	} {
+		if got := cgroupMarkProbeHooks(test.udp, test.ipv6); !slices.Equal(got, test.want) {
+			t.Fatalf("udp=%v ipv6=%v: hooks=%v want=%v", test.udp, test.ipv6, got, test.want)
+		}
 	}
 }
 

@@ -164,7 +164,7 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 	if err != nil {
 		return nil, err
 	}
-	bypassMarks, err := prepareCgroupBypassMarks(config.BypassMarks)
+	bypassMarks, err := prepareCgroupBypassMarks(config.BypassMarks, config.EnableUDP, config.EnableIPv6)
 	if err != nil {
 		return nil, err
 	}

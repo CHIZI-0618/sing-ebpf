@@ -41,6 +41,11 @@ unfiltered objects do not require the helper.
 `CgroupConfig.BypassMarks` optionally bypasses local sockets whose `SO_MARK`
 matches a configured `(mark, mask)` pair. This uses `bpf_getsockopt` and is
 checked before action policy; it is disabled when no rules are supplied.
+Preparation verifies the selected connect/sendmsg hooks and reads back a
+marked probe socket. Generic helper support alone is insufficient: upstream
+Linux 5.10 cannot retrieve `SO_MARK`. Unsupported configurations fail before
+the interception backend is prepared; configurations without marks retain
+their existing kernel requirements.
 
 The TCP token map is an LRU map so abandoned attempts cannot permanently exhaust
 it. UDP uses socket-release cleanup when the optional hook is available and a

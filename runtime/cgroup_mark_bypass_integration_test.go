@@ -18,8 +18,6 @@ import (
 
 	core "github.com/CHIZI-0618/sing-ebpf"
 	CiliumEBPF "github.com/cilium/ebpf"
-	"github.com/cilium/ebpf/asm"
-	"github.com/cilium/ebpf/features"
 	"github.com/sagernet/netlink"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
@@ -42,6 +40,13 @@ func setSocketMarkControl(mark uint32) func(network, address string, c syscall.R
 		var sockErr error
 		if err := c.Control(func(fd uintptr) {
 			sockErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, int(mark))
+			if sockErr == nil {
+				var actualMark int
+				actualMark, sockErr = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK)
+				if sockErr == nil && uint32(actualMark) != mark {
+					sockErr = fmt.Errorf("socket mark readback = %#x, want %#x", uint32(actualMark), mark)
+				}
+			}
 		}); err != nil {
 			return err
 		}
@@ -61,12 +66,6 @@ func testCgroupBypassMarkRoundTrip(t *testing.T, udp bool) {
 		}
 		t.Run(name, func(t *testing.T) {
 			compatibilityNamespace(t)
-			if err := features.HaveProgramHelper(CiliumEBPF.CGroupSockAddr, asm.FnGetsockopt); errors.Is(err, CiliumEBPF.ErrNotSupported) {
-				t.Skip("kernel does not support bpf_getsockopt for cgroup socket-address programs")
-			} else if err != nil {
-				t.Fatal(err)
-			}
-
 			originalCgroup, err := core.DetectProcessCgroup2Path()
 			if err != nil {
 				t.Fatal(err)
@@ -210,10 +209,20 @@ func testCgroupBypassMarkRoundTrip(t *testing.T, udp bool) {
 			}
 
 			backend, err := core.PrepareCgroup(cfg)
+			if errors.Is(err, CiliumEBPF.ErrNotSupported) && os.Getenv("SING_EBPF_TEST_CGROUP_MARK") != "required" {
+				if os.Getenv("SING_EBPF_TEST_CGROUP_MARK") == "unsupported" {
+					t.Logf("unsupported mark configuration rejected before attaching interception programs: %v", err)
+					return
+				}
+				t.Skipf("cgroup SO_MARK bypass is unavailable: %v", err)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer backend.Close()
+			if os.Getenv("SING_EBPF_TEST_CGROUP_MARK") == "unsupported" {
+				t.Fatal("unsupported guest unexpectedly accepted cgroup SO_MARK bypass")
+			}
 			if err = backend.LoadPrograms(proxyPort); err != nil {
 				t.Fatal(err)
 			}
@@ -242,7 +251,14 @@ func testCgroupBypassMarkRoundTrip(t *testing.T, udp bool) {
 					server, err := directTCP.Accept()
 					if err != nil {
 						_ = client.Close()
-						t.Fatalf("direct server did not receive bypassed TCP (mark=%#x): %v", mark, err)
+						proxyListener := proxyTCP.(*net.TCPListener)
+						_ = proxyListener.SetDeadline(time.Now().Add(50 * time.Millisecond))
+						proxied, proxyErr := proxyListener.AcceptTCP()
+						if proxyErr == nil {
+							_ = proxied.Close()
+							t.Fatalf("bypassed TCP with verified socket mark %#x was intercepted by eBPF: %v", mark, err)
+						}
+						t.Fatalf("direct server did not receive bypassed TCP (mark=%#x): %v; proxy accept: %v", mark, err, proxyErr)
 					}
 					_ = client.SetDeadline(time.Now().Add(3 * time.Second))
 					_ = server.SetDeadline(time.Now().Add(3 * time.Second))

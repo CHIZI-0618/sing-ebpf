@@ -16,11 +16,15 @@ import (
 // current process. Attaching there limits the self-bypass hook to this
 // process' cgroup instead of changing the host-wide root cgroup.
 func DetectProcessCgroup2Path() (string, error) {
+	return detectTaskCgroup2Path("/proc/self/cgroup")
+}
+
+func detectTaskCgroup2Path(taskCgroupFile string) (string, error) {
 	mount, err := detectCgroup2MountFromFile("/proc/self/mountinfo")
 	if err != nil {
 		return "", err
 	}
-	data, err := os.ReadFile("/proc/self/cgroup")
+	data, err := os.ReadFile(taskCgroupFile)
 	if err != nil {
 		return "", E.Cause(err, "read process cgroup")
 	}

@@ -32,6 +32,13 @@ case "$(uname -r)" in
   6.18.*|7.*) export SING_EBPF_TEST_KERNEL_COUNT=required ;;
 esac
 
+# These pinned upstream guests predate SO_MARK retrieval in sock_addr and
+# getsockopt in UDP sendmsg. Test rejection, not a generic helper-load skip.
+case "$(uname -r)" in
+  4.19.*|5.4.*|5.10.*) export SING_EBPF_TEST_CGROUP_MARK=unsupported ;;
+  *) export SING_EBPF_TEST_CGROUP_MARK=required ;;
+esac
+
 # These controlled guests must execute selected positive and negative
 # contracts. A skipped test or empty selection is not compatibility evidence.
 run_required() {
@@ -47,6 +54,7 @@ run_required() {
 # Exercise real notifications and cookie ownership even on restricted profiles.
 run_required .kernel-tests/core.test '^(TestUDPDestroyReaderIntegration|TestReclaimDestroyedUDPSocketIntegration)$'
 run_required .kernel-tests/runtime.test '^TestUDPDestroyScheduler.*$'
+run_required .kernel-tests/core.test '^TestCgroupBypassMarkCapabilityIntegration$'
 
 case "$(uname -r)" in
   4.19.*)

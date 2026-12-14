@@ -22,7 +22,15 @@ Android:
   egress classifiers match the packet's `skb->mark`. The policy is evaluated
   before ordinary local interception rules and does not apply to shared or
   forwarded traffic.
-- Cgroup requires the `bpf_getsockopt` helper for socket-address programs.
+- Cgroup requires `bpf_getsockopt(SO_MARK)` on the selected connect/sendmsg
+  hooks (upstream Linux 5.12 or a backport). Preparation loads a probe for each
+  selected hook and verifies option retrieval on a private marked socket.
+  The temporary connect observer always allows traffic unchanged, uses only
+  multi-program attachment in the creating thread's cgroup, and is detached
+  before preparation continues. It neither moves tasks nor replaces foreign
+  programs. Failure to attach or observe the probe is an error, not evidence
+  that the option works. Linux 5.10 allows the generic helper in connect hooks
+  but rejects `SO_MARK` at runtime and the helper in UDP sendmsg hooks.
   TC mark matching reads an existing skb field and adds no helper requirement.
 - Accepted sockets inherit a listener mark. Clearing or preserving it must be
   part of listener ownership, not an incidental packet operation.
