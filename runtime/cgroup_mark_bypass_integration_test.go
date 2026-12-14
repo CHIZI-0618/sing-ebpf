@@ -411,10 +411,12 @@ func testCgroupBypassMarkRoundTrip(t *testing.T, udp bool) {
 						t.Fatalf("LookupOriginal UDP (connected=%v mark=%#x) = %+v, err=%v; want %v", connected, mark, orig, err, directAddr)
 					}
 					// Reply from token address; recvmsg must restore source to directAddr.
-					replySock, err := net.ListenUDP(udpNet, net.UDPAddrFromAddrPort(token))
+					listenConfig := isolatedTestListenConfig(v6)
+					replyConn, err := listenConfig.ListenPacket(context.Background(), udpNet, net.UDPAddrFromAddrPort(token).String())
 					if err != nil {
 						t.Fatal(err)
 					}
+					replySock := replyConn.(*net.UDPConn)
 					if _, err = replySock.WriteToUDP([]byte("proxy-reply"), clientAddr); err != nil {
 						_ = replySock.Close()
 						t.Fatal(err)
