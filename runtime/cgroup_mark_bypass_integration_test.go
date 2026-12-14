@@ -410,18 +410,20 @@ func testCgroupBypassMarkRoundTrip(t *testing.T, udp bool) {
 					if err != nil || orig.Destination != directAddr {
 						t.Fatalf("LookupOriginal UDP (connected=%v mark=%#x) = %+v, err=%v; want %v", connected, mark, orig, err, directAddr)
 					}
-					// Reply from token address; recvmsg must restore source to directAddr.
-					listenConfig := isolatedTestListenConfig(v6)
-					replyConn, err := listenConfig.ListenPacket(context.Background(), udpNet, net.UDPAddrFromAddrPort(token).String())
+					// Reply from the token address on the existing transparent listener.
+					// This avoids binding a second socket to its wildcard port.
+					if v6 {
+						_, err = ipv6.NewPacketConn(proxyUDP).WriteTo([]byte("proxy-reply"), &ipv6.ControlMessage{
+							Src: net.IP(token.Addr().AsSlice()),
+						}, clientAddr)
+					} else {
+						_, err = ipv4.NewPacketConn(proxyUDP).WriteTo([]byte("proxy-reply"), &ipv4.ControlMessage{
+							Src: net.IP(token.Addr().AsSlice()),
+						}, clientAddr)
+					}
 					if err != nil {
-						t.Fatal(err)
+						t.Fatalf("proxy UDP reply from token %v to %v: %v", token, clientAddr, err)
 					}
-					replySock := replyConn.(*net.UDPConn)
-					if _, err = replySock.WriteToUDP([]byte("proxy-reply"), clientAddr); err != nil {
-						_ = replySock.Close()
-						t.Fatal(err)
-					}
-					_ = replySock.Close()
 					n, replyFrom, err := client.ReadFromUDP(buf)
 					if err != nil || string(buf[:n]) != "proxy-reply" || replyFrom.AddrPort() != directAddr {
 						t.Fatalf("intercepted UDP recvmsg restore (connected=%v mark=%#x) = %q from %v, err=%v; want %v", connected, mark, buf[:n], replyFrom, err, directAddr)

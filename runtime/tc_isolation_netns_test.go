@@ -27,10 +27,6 @@ func isolatedTestListenConfig(ipv6 bool) net.ListenConfig {
 	return net.ListenConfig{Control: func(network, address string, raw syscall.RawConn) error {
 		var setErr error
 		err := raw.Control(func(fd uintptr) {
-			setErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEADDR, 1)
-			if setErr != nil {
-				return
-			}
 			level, option := unix.SOL_IP, unix.IP_TRANSPARENT
 			if ipv6 {
 				level, option = unix.SOL_IPV6, unix.IPV6_TRANSPARENT
