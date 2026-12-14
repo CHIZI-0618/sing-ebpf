@@ -33,6 +33,17 @@ The optional cgroup network-namespace filter requires `SO_NETNS_COOKIE` and
 `bpf_get_netns_cookie` for cgroup socket-address programs (upstream Linux 5.7+
 or equivalent backports). It is not part of the default cgroup path.
 
+The optional UDP socket-destruction observer uses `NETLINK_SOCK_DIAG` multicast
+notifications (upstream Linux 4.2+) and `SO_COOKIE` (4.12+), making 4.12 its
+upstream feature floor. It needs `CONFIG_INET_DIAG`, `CONFIG_INET_UDP_DIAG` and
+permission to receive notifications in the observer's network namespace. The
+runtime verifies cookie-matched IPv4 delivery and, when enabled, IPv6 delivery
+before selecting this path. Missing modules, permissions or event delivery keep
+the scanning fallback. `CONFIG_INET_DIAG_DESTROY`, which enables administrative
+socket destruction, is not required for passive notifications. Neither BTF nor
+SK_STORAGE is required. These optional facilities do not raise the cgroup
+data plane's minimum requirements.
+
 ## Kernel versions and CI
 
 Cgroup UDP recvmsg hooks entered mainline in Linux 5.2 and were backported to

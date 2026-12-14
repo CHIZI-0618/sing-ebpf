@@ -63,7 +63,11 @@ retained. Reclaimed original destinations enter the recovery map, as socket
 release would. A completed traversal also projects redirect and token map
 occupancy at the fallback interval from the remaining entries and the reclaim
 rate; at 70% the pass repeats every second instead, until three projections stay
-at or below 50%. A skipped pass leaves this pressure mode. The socket dump covers only the backend's network namespace: a
+at or below 50%. A skipped pass retains the last pressure observation but does
+not schedule pressure retries. Repeated skips back off from the fallback
+interval to at most five minutes before accessing maps or procfs again; a
+successful pass resets the backoff. Recovery-cache expiry continues separately.
+The socket dump covers only the backend's network namespace: a
 pass is skipped and reported as `foreign_network_namespace` while any process
 uses another one. Namespaces referenced only by a file descriptor or bind mount
 are not detected. A kernel without UDP socket diagnostics
@@ -72,6 +76,15 @@ LRU behaviour. Connected peer state uses non-cloned socket
 storage when the map type and helper are available, independently of release
 support, because the kernel frees it with the socket. Otherwise it uses
 cookie-keyed peer maps. Coarse-time objects retain a precise-time fallback.
+
+Integrations can request UDP destroy notifications with
+`UDPRecoverySchedule.EnableDestroyNotifications`. Actual event delivery must
+pass verification. Positive cookie evidence reclaims indexed state without a
+process namespace scan, including while liveness reconciliation is blocked.
+Probe or reader failure retains scanning; the release-ring path takes priority.
+Notifications cover their subscribed namespace and may be lost, so unindexed
+state and missed events still need the watchdog. See
+[UDP reclaim measurements](design/udp-reclaim-measurements.md) for costs.
 
 Optional getpeername hooks restore the original peer of connected sockets. If
 their load or attachment is rejected, interception remains available with the

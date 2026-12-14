@@ -107,8 +107,12 @@ process namespace checks, socket dump attempts, collected cookies and elapsed
 namespace/dump time. These are cached maintenance counters, not disk I/O or
 packet latency measurements. Netlink destroy loss incidents, queue overflows
 and reader failures remain separate from release-ring losses. A fallback reason
-is selection history, not a current failure. sing-box leaves the experimental
-destroy observer disabled; see the [measurement report](../design/udp-reclaim-measurements.md).
+is selection history, not a current failure. sing-box requests the optional
+destroy observer for compatibility cleanup. Real IPv4/IPv6 event delivery must
+pass verification; probe or reader failure retains socket-diagnostic scanning.
+The release-ring path takes priority and does not open another observer. See
+the [measurement report](../design/udp-reclaim-measurements.md) for costs and
+remaining coverage limits.
 
 UDP NAT admission is byte-based: each session is limited to 208 KiB and the
 service as a whole to 32 MiB. Diagnostics expose current and maximum queued

@@ -56,8 +56,11 @@ state and orphan redirect entries still require liveness reconciliation.
 The individual-event result includes workqueue delivery and wakeup latency;
 it is not a measurement of close CPU cost. Burst measurements did not establish
 a net performance benefit. `UDPRecoverySchedule.EnableDestroyNotifications`
-therefore defaults to false, and sing-box does not enable it. This is a library
-experiment, not a user configuration option or a new kernel requirement.
+therefore remains false by default in the library. sing-box requests the
+verified observer for compatibility cleanup so cookie-indexed state can be
+reclaimed even when another namespace blocks absence-based reconciliation.
+This is a lifecycle improvement, not evidence of higher proxy throughput. It
+does not add a user configuration option or a new kernel requirement.
 The reader also owns a 64 KiB userspace receive buffer, a bounded cookie queue
 and a socket receive buffer requested at 256 KiB (Linux normally doubles the
 reported accounting value, subject to host limits). These costs must be
@@ -68,7 +71,12 @@ When explicitly enabled, a verified reader selects `sock_diag_destroy` and a
 `socket_diag`; reader failure restores `FallbackInterval` (10 seconds by
 default). Existing cgroup release-ring cleanup takes priority and never opens
 this observer. All paths preserve bounded scan continuation and pressure
-hysteresis. The interval reports reconciliation cadence; partial scans,
+hysteresis. A skipped liveness pass retains the last pressure observation,
+without scheduling pressure retries while coverage is unavailable. Repeated
+skips back off before accessing maps or procfs, from `FallbackInterval` to at
+most five minutes (or `FallbackInterval` when configured longer). Successful
+reconciliation resets this delay. Recovery-cache expiry and positive destroy
+events continue during the delay. The interval reports watchdog cadence; partial scans,
 pressure and loss can require earlier work.
 
 Netlink overrun/truncation incidents, userspace queue overflows and reader
@@ -87,7 +95,7 @@ go test -tags with_ebpf,ebpf_integration ./internal/core -run '^$' \
   -bench 'BenchmarkUDPSocket(Liveness|Destroy)' -benchtime 300ms -count 3 -benchmem
 ```
 
-Before default adoption, compare scheduler-enabled workloads with identical
+When evaluating the integration, compare scheduler-enabled workloads with identical
 tracked and unrelated UDP churn. Measure CPU (including kernel worker time),
 allocations, reclaim lag, occupancy and loss. Include unconnected UDP,
 IPv4/IPv6, multiple namespaces, reader failure, silent notification loss and

@@ -127,10 +127,14 @@ their partial work counters. `ReclaimBackend` distinguishes `cgroup_release`,
 backend from a helper probe. `ReconcileIntervalNS` reports the active watchdog
 interval and becomes zero after stop. In the release-ring path this interval
 samples notification loss, rather than triggering an unconditional scan.
+Blocked liveness reconciliation backs off independently of this watchdog.
+Pressure retains its last observation while reconciliation is blocked; a skip
+does not establish low occupancy. Skip counters count actual backend attempts,
+not watchdog ticks suppressed by backoff.
 Destroy-reader fallback reason, events, targeted reclaims, loss incidents,
 queue overflows and reader failures are separate from release-ring metrics.
 See [UDP reclaim measurements](design/udp-reclaim-measurements.md) for scope,
-limitations and the default-off decision.
+limitations and the integration's selection policy.
 
 `KernelEventDropsKnown` is false before a successful watchdog sample and after
 a failed read. A cached number without that flag is not a current measurement.
