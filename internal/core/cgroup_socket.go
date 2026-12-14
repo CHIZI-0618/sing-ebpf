@@ -199,7 +199,7 @@ func (b *CgroupBackend) RecoverConnectedUDPOriginal(listenerDestination netip.Ad
 	if b.runtime == nil {
 		return OriginalDestination{}, errBackendClosed
 	}
-	if b.runtime.socket_release_supported {
+	if b.runtime.socket_release_supported || b.runtime.sk_storage || b.runtime.udp_peer_map_fd < 0 {
 		return OriginalDestination{}, E.Cause(unix.ENOENT, "connected UDP LRU recovery is disabled")
 	}
 	var reverse udpTokenReverseValue

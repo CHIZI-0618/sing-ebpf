@@ -359,7 +359,7 @@ func (b *CgroupBackend) UDPReleaseStat(stat CgroupUDPStat) (uint64, error) {
 	}
 	b.access.RLock()
 	defer b.access.RUnlock()
-	if b.runtime == nil || !b.runtime.udp_release_observer {
+	if b.runtime == nil || (stat == CgroupUDPStatReleaseNotificationDrops && !b.runtime.udp_release_observer) {
 		return 0, unix.EOPNOTSUPP
 	}
 	statsMap := b.runtime.maps["cgroup_udp_release_stats"]
