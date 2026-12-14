@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"testing"
+	"time"
 
 	CiliumEBPF "github.com/cilium/ebpf"
 	"golang.org/x/sys/unix"
@@ -44,6 +45,7 @@ func TestCgroupBypassMarkCapabilityIntegration(t *testing.T) {
 				Path: "/nonexistent-cgroup-for-mark-test", EnableTCP: true, EnableUDP: udp, EnableIPv6: true,
 				BypassMarks: []MarkMatch{{Mark: 1, Mask: 1}}, MapCapacity: DefaultCgroupMapCapacity(),
 				RedirectIPv4: netip.MustParsePrefix("127.128.0.0/9"), RedirectIPv6: netip.MustParsePrefix("fd00::/64"),
+				UDPTimeout: time.Minute,
 			}
 			backend, err := PrepareCgroup(config)
 			if backend != nil || !errors.Is(err, CiliumEBPF.ErrNotSupported) {
