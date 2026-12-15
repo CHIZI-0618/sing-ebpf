@@ -190,10 +190,33 @@ func testCgroupForeignNamespaceRoundTrip(t *testing.T, udp, v6 bool) {
 	})
 	clientNS.run(t, func() error {
 		if udp {
-			return exchangeForeignUDP(server, network)
+			err := exchangeForeignUDP(server, network)
+			if err != nil {
+				logForeignUDPStats(t)
+				serverNS.run(t, func() error { logForeignUDPStats(t); return nil })
+			}
+			return err
 		}
 		return exchangeForeignTCP(listener, network)
 	})
+}
+
+func logForeignUDPStats(t *testing.T) {
+	t.Helper()
+	namespace, _ := os.Readlink("/proc/thread-self/ns/net")
+	for _, path := range []string{"/proc/net/snmp", "/proc/net/snmp6", "/proc/net/udp6"} {
+		data, err := os.ReadFile(path)
+		t.Logf("namespace %s %s: %s (%v)", namespace, path, data, err)
+	}
+}
+
+func TestForeignNamespaceUDPRoundTripWithoutHooks(t *testing.T) {
+	for _, v6 := range []bool{false, true} {
+		t.Run(fmt.Sprint(v6), func(t *testing.T) {
+			compatibilityNamespace(t)
+			testCgroupForeignNamespaceRoundTrip(t, true, v6)
+		})
+	}
 }
 
 func exchangeForeignTCP(listener *net.TCPListener, network string) error {
@@ -252,6 +275,10 @@ func exchangeForeignUDP(server *net.UDPConn, network string) error {
 		}
 		buffer := make([]byte, 128)
 		n, from, err := server.ReadFromUDP(buffer)
+		if err != nil {
+			_ = client.Close()
+			return fmt.Errorf("UDP request connected=%v client=%s server=%s: %w", connected, client.LocalAddr(), destination, err)
+		}
 		if err == nil && string(buffer[:n]) != "netns UDP" {
 			err = fmt.Errorf("UDP request = %q", buffer[:n])
 		}
@@ -260,6 +287,9 @@ func exchangeForeignUDP(server *net.UDPConn, network string) error {
 		}
 		if err == nil {
 			n, from, err = client.ReadFromUDP(buffer)
+			if err != nil {
+				err = fmt.Errorf("UDP response connected=%v client=%s server=%s: %w", connected, client.LocalAddr(), destination, err)
+			}
 		}
 		if err == nil && (string(buffer[:n]) != "netns UDP" || from.AddrPort() != destination.AddrPort()) {
 			err = fmt.Errorf("UDP response = %q from %v, want %v", buffer[:n], from, destination)
