@@ -204,10 +204,16 @@ func testCgroupForeignNamespaceRoundTrip(t *testing.T, udp, v6 bool) {
 func logForeignUDPStats(t *testing.T) {
 	t.Helper()
 	namespace, _ := os.Readlink("/proc/thread-self/ns/net")
-	for _, path := range []string{"/proc/net/snmp", "/proc/net/snmp6", "/proc/net/udp6"} {
+	for _, path := range []string{"/proc/thread-self/net/snmp", "/proc/thread-self/net/snmp6", "/proc/thread-self/net/udp6", "/proc/thread-self/net/if_inet6", "/proc/thread-self/net/ipv6_route"} {
 		data, err := os.ReadFile(path)
 		t.Logf("namespace %s %s: %s (%v)", namespace, path, data, err)
 	}
+	links, linkErr := netlink.LinkList()
+	for _, link := range links {
+		t.Logf("namespace %s link %+v", namespace, link.Attrs())
+	}
+	neighbors, neighborErr := netlink.NeighList(0, unix.AF_INET6)
+	t.Logf("namespace %s neighbors %+v (%v, %v)", namespace, neighbors, linkErr, neighborErr)
 }
 
 func TestForeignNamespaceUDPRoundTripWithoutHooks(t *testing.T) {
