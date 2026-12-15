@@ -188,6 +188,13 @@ func testCgroupForeignNamespaceRoundTrip(t *testing.T, udp, v6 bool) {
 			_ = server.Close()
 		}
 	})
+	// The first endpoint is opened while its peer is down. Its transmit
+	// qdisc is activated later by linkwatch, so successful LinkSetUp calls
+	// alone do not guarantee that the first UDP datagram can leave it.
+	// TCP retransmission hid this fixture race. Observe both operational
+	// transitions before sending, without retrying any test datagrams.
+	clientNS.run(t, func() error { return waitForeignLinkUp("sbns-client") })
+	serverNS.run(t, func() error { return waitForeignLinkUp("sbns-server") })
 	clientNS.run(t, func() error {
 		if udp {
 			err := exchangeForeignUDP(server, network)
@@ -201,6 +208,23 @@ func testCgroupForeignNamespaceRoundTrip(t *testing.T, udp, v6 bool) {
 	})
 }
 
+func waitForeignLinkUp(name string) error {
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		link, err := netlink.LinkByName(name)
+		if err != nil {
+			return err
+		}
+		if link.Attrs().OperState == netlink.OperUp {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s operational state = %s, want up", name, link.Attrs().OperState)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func logForeignUDPStats(t *testing.T) {
 	t.Helper()
 	namespace, _ := os.Readlink("/proc/thread-self/ns/net")
@@ -211,6 +235,9 @@ func logForeignUDPStats(t *testing.T) {
 	links, linkErr := netlink.LinkList()
 	for _, link := range links {
 		t.Logf("namespace %s link %+v", namespace, link.Attrs())
+		if stats := link.Attrs().Statistics; stats != nil {
+			t.Logf("namespace %s link %s statistics %+v", namespace, link.Attrs().Name, *stats)
+		}
 	}
 	neighbors, neighborErr := netlink.NeighList(0, unix.AF_INET6)
 	t.Logf("namespace %s neighbors %+v (%v, %v)", namespace, neighbors, linkErr, neighborErr)
