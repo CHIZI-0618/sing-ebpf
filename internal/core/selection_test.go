@@ -14,23 +14,78 @@ import (
 func TestTCSelectionLoadFailures(t *testing.T) {
 	for successAt := 0; successAt < 4; successAt++ {
 		states := BackendSelections{"tcp_listener": {Requested: "sockmap"}, "self_visibility": {Requested: "sk_storage"}}
-		var calls [][2]bool
-		_, _, legacy, storage, err := selectTCResources(false, true, states,
-			func(legacy, storage bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
-				calls = append(calls, [2]bool{legacy, storage})
+		var calls [][3]bool
+		_, _, legacy, storage, sockmap, err := selectTCResources(false, true, true, states,
+			func(legacy, storage, sockmap bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+				calls = append(calls, [3]bool{legacy, storage, sockmap})
 				if len(calls)-1 == successAt {
 					return nil, nil, nil
 				}
 				return nil, nil, errors.New("injected verifier failure")
 			})
-		want := [][2]bool{{false, true}, {false, false}, {true, true}, {true, false}}
-		if err != nil || !reflect.DeepEqual(calls, want[:successAt+1]) || [2]bool{legacy, storage} != want[successAt] {
-			t.Fatalf("unexpected selection: calls=%v legacy=%v storage=%v err=%v", calls, legacy, storage, err)
+		want := [][3]bool{{false, true, true}, {false, false, true}, {true, true, true}, {true, false, true}}
+		if err != nil || !reflect.DeepEqual(calls, want[:successAt+1]) || [3]bool{legacy, storage, sockmap} != want[successAt] {
+			t.Fatalf("unexpected selection: calls=%v legacy=%v storage=%v sockmap=%v err=%v", calls, legacy, storage, sockmap, err)
 		}
 		attempts := len(states["tcp_listener"].FallbackAttempts) + len(states["self_visibility"].FallbackAttempts)
 		if attempts != successAt {
 			t.Fatalf("history includes unattempted candidates: %d, want %d", attempts, successAt)
 		}
+	}
+}
+
+func TestTCSelectionSockmapFallback(t *testing.T) {
+	sockmapErr := errors.New("create eBPF maps: invalid argument")
+	states := BackendSelections{
+		"tcp_listener":    {Requested: "sockmap"},
+		"udp_listener":    {Requested: "sockmap"},
+		"udp_sk_lookup":   {Requested: "sk_lookup"},
+		"self_visibility": {Requested: "sk_storage"},
+	}
+	var calls [][3]bool
+	_, _, legacy, storage, sockmap, err := selectTCResources(false, false, true, states,
+		func(legacy, storage, sockmap bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+			calls = append(calls, [3]bool{legacy, storage, sockmap})
+			if sockmap {
+				return nil, nil, sockmapErr
+			}
+			return nil, nil, nil
+		})
+	want := [][3]bool{{false, false, true}, {true, false, true}, {true, false, false}}
+	if err != nil || !reflect.DeepEqual(calls, want) || !legacy || storage || sockmap {
+		t.Fatalf("unexpected sockmap fallback: calls=%v legacy=%v storage=%v sockmap=%v err=%v", calls, legacy, storage, sockmap, err)
+	}
+	for name, reason := range map[string]string{
+		"tcp_listener":  "tcp_sockmap_unavailable",
+		"udp_listener":  "udp_sockmap_unavailable",
+		"udp_sk_lookup": "sockmap_unavailable",
+	} {
+		attempts := states[name].FallbackAttempts
+		if len(attempts) == 0 || attempts[len(attempts)-1].Reason != reason {
+			t.Fatalf("%s rejection = %+v, want final reason %q", name, attempts, reason)
+		}
+	}
+	if attempts := states["self_visibility"].FallbackAttempts; len(attempts) != 0 {
+		t.Fatalf("sockmap fallback recorded a storage rejection: %+v", attempts)
+	}
+}
+
+func TestTCSelectionDoesNotDropWorkingSockmap(t *testing.T) {
+	states := BackendSelections{"tcp_listener": {Requested: "sockmap"}}
+	calls := 0
+	_, _, legacy, storage, sockmap, err := selectTCResources(false, false, true, states,
+		func(legacy, storage, sockmap bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+			calls++
+			if !sockmap {
+				t.Fatal("working SOCKMAP path tried direct fallback")
+			}
+			return nil, nil, nil
+		})
+	if err != nil || calls != 1 || legacy || storage || !sockmap {
+		t.Fatalf("unexpected direct selection: calls=%d legacy=%v storage=%v sockmap=%v err=%v", calls, legacy, storage, sockmap, err)
+	}
+	if attempts := len(states["tcp_listener"].FallbackAttempts); attempts != 0 {
+		t.Fatalf("successful SOCKMAP path recorded %d fallback attempts", attempts)
 	}
 }
 
@@ -56,14 +111,14 @@ func TestTCSelectionExhaustedAndLegacy(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		states := BackendSelections{"tcp_listener": {Requested: "sockmap"}, "self_visibility": {Requested: "sk_storage"}}
 		calls := 0
-		maps, programs, _, _, err := selectTCResources(legacy, true, states,
-			func(bool, bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+		maps, programs, _, _, _, err := selectTCResources(legacy, true, true, states,
+			func(bool, bool, bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
 				calls++
 				return nil, nil, failure
 			})
-		want := 4
+		want := 6
 		if legacy {
-			want = 2
+			want = 4
 		}
 		if !errors.Is(err, failure) || maps != nil || programs != nil || calls != want {
 			t.Fatalf("wrong exhausted load result: legacy=%v calls=%d err=%v", legacy, calls, err)
@@ -140,6 +195,37 @@ func TestBatchSelectionUsesObservedCommandResult(t *testing.T) {
 	support.mode.Store(mapBatchUnsupported)
 	if s := support.selection(); !s.Verified || s.Selected != "per_key" || len(s.FallbackAttempts) != 1 {
 		t.Fatalf("wrong fallback: %+v", s)
+	}
+}
+
+func TestTCBackendDirectListenersSkipRegistration(t *testing.T) {
+	b := &TCBackend{
+		runtime:            &tcRuntime{programs: make([]*CiliumEBPF.Program, tcProgramCount)},
+		udpEnabled:         true,
+		control:            tcControl{Flags: tcFlagTCP | tcFlagUDP},
+		tcpListenerEnabled: [2]bool{true, false},
+		udpListenerEnabled: [2]bool{true, false},
+	}
+	if err := b.RegisterTCPListener(false, -1); err != nil {
+		t.Fatalf("direct TCP listener registration failed: %v", err)
+	}
+	if err := b.RegisterUDPListener(false, -1); err != nil {
+		t.Fatalf("direct UDP listener registration failed: %v", err)
+	}
+	if !b.UDPEnabled() {
+		t.Fatal("direct UDP path reported UDP disabled")
+	}
+	if mode := b.UDPListenerLookupMode(); mode != "direct" {
+		t.Fatalf("UDPListenerLookupMode = %q, want direct", mode)
+	}
+	if mode := b.TCPListenerLookupMode(); mode != "direct" {
+		t.Fatalf("TCPListenerLookupMode = %q, want direct", mode)
+	}
+	states := b.Selections()
+	for _, name := range []string{"tcp_listener", "udp_listener"} {
+		if state := states[name]; !state.Verified || state.Selected != "direct" {
+			t.Fatalf("%s selection = %+v, want verified direct", name, state)
+		}
 	}
 }
 

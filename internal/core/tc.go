@@ -205,6 +205,7 @@ type TCBackend struct {
 	runtime             *tcRuntime
 	tcpListenerMap      bool
 	tcpListenerEnabled  [2]bool
+	udpEnabled          bool
 	udpListenerMap      bool
 	udpListenerEnabled  [2]bool
 	programsExposed     bool
@@ -356,9 +357,9 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	if storageAttempted {
 		selections["self_visibility"] = BackendSelection{Requested: "sk_storage", Probed: "unknown", Stage: "object_load"}
 	}
-	maps, loadedPrograms, legacyTCP, useStorage, err := selectTCResources(legacyTCP, useStorage, selections,
-		func(legacy, storage bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
-			return loadTCResources(config, mapOverrides, legacy, storage, selections)
+	maps, loadedPrograms, legacyTCP, useStorage, sockmap, err := selectTCResources(legacyTCP, useStorage, true, selections,
+		func(legacy, storage, sockmap bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+			return loadTCResources(config, mapOverrides, legacy, storage, sockmap, selections)
 		})
 	if err != nil {
 		return nil, explainBPFPermissionError(err, memlockErr)
@@ -406,7 +407,7 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	backend := &TCBackend{
 		selections:          selections,
 		runtime:             &tcRuntime{maps: maps, mapMetadata: mapMetadataFromOverrides(mapOverrides), programs: loadedPrograms},
-		tcpListenerMap:      config.EnableTCP && !legacyTCP,
+		tcpListenerMap:      config.EnableTCP && !legacyTCP && sockmap,
 		control:             controlValue,
 		controlMapFD:        maps["tc_control"].FD(),
 		bypassPolicy:        bypassPolicy,
@@ -428,7 +429,8 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 			}
 			return ""
 		}(),
-		udpListenerMap: config.EnableUDP,
+		udpEnabled:     config.EnableUDP,
+		udpListenerMap: config.EnableUDP && sockmap,
 		tcpListenerEnabled: [2]bool{
 			config.EnableTCP && config.EnableIPv4,
 			config.EnableTCP && (config.EnableLocalIPv6 || config.EnableSharedIPv6),
@@ -478,15 +480,16 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	return backend, nil
 }
 
-func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, legacyTCP, storage bool, states BackendSelections) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, legacyTCP, storage, sockmap bool, states BackendSelections) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
 	mapOverrides := make(map[string]mapSpecOverride, len(baseOverrides))
 	for name, override := range baseOverrides {
 		mapOverrides[name] = override
 	}
 	// Keep the shared listener map for UDP even when TCP selected its legacy
 	// direct lookup. UDP registration is independently optional and falls back
-	// to sk_lookup_udp when a vendor kernel rejects the socket.
-	if legacyTCP && !config.EnableUDP {
+	// to sk_lookup_udp when a vendor kernel rejects the socket. A kernel that
+	// cannot create SOCKMAP drops the map and loads a direct-lookup program.
+	if !sockmap || (legacyTCP && !config.EnableUDP) {
 		delete(mapOverrides, "tc_listener_sockets")
 	}
 	loadSpec := loadTC
@@ -529,15 +532,20 @@ func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, 
 	}
 	delivery := "classifier/isolated_delivery"
 	deliverySKLookup := "classifier/isolated_delivery_sk_lookup"
-	if !config.EnableTCP {
+	switch {
+	case !config.EnableTCP && sockmap:
 		delivery += "_udp"
 		deliverySKLookup += "_udp"
-	} else if legacyTCP {
+	case !config.EnableTCP:
+		delivery += "_udp_direct"
+	case legacyTCP && sockmap && config.EnableUDP:
 		delivery += "_legacy"
+	case legacyTCP:
+		delivery += "_direct"
 	}
 	selections = append(selections, programSelection{section: delivery, kernelProgramName: kernelProgramNameTCDelivery})
 	programIndexes = append(programIndexes, tcProgramDeliveryIngress)
-	if config.EnableUDP {
+	if config.EnableUDP && sockmap {
 		selections = append(selections, programSelection{section: deliverySKLookup, kernelProgramName: kernelProgramNameTCDeliverySKLookup})
 		programIndexes = append(programIndexes, tcProgramDeliveryIngressSKLookup)
 	}
@@ -564,7 +572,7 @@ func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, 
 	for index, program := range loadedPrograms {
 		programs[programIndexes[index]] = program
 	}
-	if config.EnableUDP {
+	if config.EnableUDP && sockmap {
 		// SK_LOOKUP is an optional performance path. Loading it separately keeps
 		// the established TC delivery program available on kernels that reject
 		// this program type or its netns attachment.
@@ -906,14 +914,15 @@ func (b *TCBackend) UDPSKLookupReady() bool {
 }
 
 // UDPEnabled reports whether this backend owns a UDP listener path. It keeps
-// optional SK_LOOKUP diagnostics quiet for TCP-only runtimes.
+// optional SK_LOOKUP diagnostics quiet for TCP-only runtimes. A direct UDP
+// lookup path is still enabled without the SOCKMAP fast path.
 func (b *TCBackend) UDPEnabled() bool {
 	if b == nil {
 		return false
 	}
 	b.access.RLock()
 	defer b.access.RUnlock()
-	return b.udpListenerMap
+	return b.udpEnabled
 }
 
 func (b *TCBackend) useDirectTCPListenersLocked() error {

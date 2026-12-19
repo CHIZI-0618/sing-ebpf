@@ -11,23 +11,29 @@ import (
 
 // selectTCResources preserves the production retry order while making actual
 // load failures testable without privileged maps or global test hooks.
-func selectTCResources(legacy, storage bool, states BackendSelections,
-	load func(bool, bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error),
-) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, bool, bool, error) {
+func selectTCResources(legacy, storage, sockmap bool, states BackendSelections,
+	load func(bool, bool, bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error),
+) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, bool, bool, bool, error) {
 	preferredStorage := storage
 	for {
-		maps, programs, err := load(legacy, storage)
+		maps, programs, err := load(legacy, storage, sockmap)
 		if err == nil {
-			return maps, programs, legacy, storage, nil
+			return maps, programs, legacy, storage, sockmap, nil
 		}
-		if storage {
+		switch {
+		case storage:
 			rejectBackend(states, "self_visibility", "sk_storage", "object_load", "tc_storage_object_load_failed", err)
 			storage = false
-		} else if !legacy {
+		case !legacy:
 			rejectBackend(states, "tcp_listener", "sockmap", "object_load", "tcp_sockmap_object_load_failed", err)
 			legacy, storage = true, preferredStorage
-		} else {
-			return nil, nil, legacy, storage, err
+		case sockmap:
+			rejectBackend(states, "tcp_listener", "sockmap", "object_load", "tcp_sockmap_unavailable", err)
+			rejectBackend(states, "udp_listener", "sockmap", "object_load", "udp_sockmap_unavailable", err)
+			rejectBackend(states, "udp_sk_lookup", "sk_lookup", "object_load", "sockmap_unavailable", nil)
+			sockmap, legacy, storage = false, true, preferredStorage
+		default:
+			return nil, nil, legacy, storage, sockmap, err
 		}
 	}
 }
@@ -96,7 +102,7 @@ func (b *TCBackend) selectionsLocked() BackendSelections {
 		s := states["udp_listener"]
 		ready := true
 		for family, enabled := range b.udpListenerEnabled {
-			if enabled && b.udpListenerModes[family] == tcListenerUnregistered {
+			if enabled && b.udpListenerMap && b.udpListenerModes[family] == tcListenerUnregistered {
 				ready = false
 			}
 		}

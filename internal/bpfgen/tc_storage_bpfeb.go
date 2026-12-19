@@ -49,10 +49,12 @@ const (
 	TCStorageProgSingEbpfNetkitDelivery                 = "sing_ebpf_netkit_delivery"
 	TCStorageProgSingEbpfSkLookupUdp                    = "sing_ebpf_sk_lookup_udp"
 	TCStorageProgSingEbpfTcIsolatedDelivery             = "sing_ebpf_tc_isolated_delivery"
+	TCStorageProgSingEbpfTcIsolatedDeliveryDirect       = "sing_ebpf_tc_isolated_delivery_direct"
 	TCStorageProgSingEbpfTcIsolatedDeliveryLegacy       = "sing_ebpf_tc_isolated_delivery_legacy"
 	TCStorageProgSingEbpfTcIsolatedDeliverySkLookup     = "sing_ebpf_tc_isolated_delivery_sk_lookup"
 	TCStorageProgSingEbpfTcIsolatedDeliverySkLookupUdp  = "sing_ebpf_tc_isolated_delivery_sk_lookup_udp"
 	TCStorageProgSingEbpfTcIsolatedDeliveryUdp          = "sing_ebpf_tc_isolated_delivery_udp"
+	TCStorageProgSingEbpfTcIsolatedDeliveryUdpDirect    = "sing_ebpf_tc_isolated_delivery_udp_direct"
 	TCStorageProgSingEbpfTcIsolatedReturn               = "sing_ebpf_tc_isolated_return"
 	TCStorageProgSingEbpfTcLocalEthernetIsolated        = "sing_ebpf_tc_local_ethernet_isolated"
 	TCStorageProgSingEbpfTcLocalEthernetIsolatedProcess = "sing_ebpf_tc_local_ethernet_isolated_process"
@@ -107,10 +109,12 @@ type TCStorageProgramSpecs struct {
 	SingEbpfNetkitDelivery                 *ebpf.ProgramSpec `ebpf:"sing_ebpf_netkit_delivery"`
 	SingEbpfSkLookupUdp                    *ebpf.ProgramSpec `ebpf:"sing_ebpf_sk_lookup_udp"`
 	SingEbpfTcIsolatedDelivery             *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery"`
+	SingEbpfTcIsolatedDeliveryDirect       *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_direct"`
 	SingEbpfTcIsolatedDeliveryLegacy       *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_legacy"`
 	SingEbpfTcIsolatedDeliverySkLookup     *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_sk_lookup"`
 	SingEbpfTcIsolatedDeliverySkLookupUdp  *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_sk_lookup_udp"`
 	SingEbpfTcIsolatedDeliveryUdp          *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_udp"`
+	SingEbpfTcIsolatedDeliveryUdpDirect    *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_udp_direct"`
 	SingEbpfTcIsolatedReturn               *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_return"`
 	SingEbpfTcLocalEthernetIsolated        *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_local_ethernet_isolated"`
 	SingEbpfTcLocalEthernetIsolatedProcess *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_local_ethernet_isolated_process"`
@@ -262,10 +266,12 @@ type TCStoragePrograms struct {
 	SingEbpfNetkitDelivery                 *ebpf.Program `ebpf:"sing_ebpf_netkit_delivery"`
 	SingEbpfSkLookupUdp                    *ebpf.Program `ebpf:"sing_ebpf_sk_lookup_udp"`
 	SingEbpfTcIsolatedDelivery             *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery"`
+	SingEbpfTcIsolatedDeliveryDirect       *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_direct"`
 	SingEbpfTcIsolatedDeliveryLegacy       *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_legacy"`
 	SingEbpfTcIsolatedDeliverySkLookup     *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_sk_lookup"`
 	SingEbpfTcIsolatedDeliverySkLookupUdp  *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_sk_lookup_udp"`
 	SingEbpfTcIsolatedDeliveryUdp          *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_udp"`
+	SingEbpfTcIsolatedDeliveryUdpDirect    *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_udp_direct"`
 	SingEbpfTcIsolatedReturn               *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_return"`
 	SingEbpfTcLocalEthernetIsolated        *ebpf.Program `ebpf:"sing_ebpf_tc_local_ethernet_isolated"`
 	SingEbpfTcLocalEthernetIsolatedProcess *ebpf.Program `ebpf:"sing_ebpf_tc_local_ethernet_isolated_process"`
@@ -280,10 +286,12 @@ func (p *TCStoragePrograms) Close() error {
 		p.SingEbpfNetkitDelivery,
 		p.SingEbpfSkLookupUdp,
 		p.SingEbpfTcIsolatedDelivery,
+		p.SingEbpfTcIsolatedDeliveryDirect,
 		p.SingEbpfTcIsolatedDeliveryLegacy,
 		p.SingEbpfTcIsolatedDeliverySkLookup,
 		p.SingEbpfTcIsolatedDeliverySkLookupUdp,
 		p.SingEbpfTcIsolatedDeliveryUdp,
+		p.SingEbpfTcIsolatedDeliveryUdpDirect,
 		p.SingEbpfTcIsolatedReturn,
 		p.SingEbpfTcLocalEthernetIsolated,
 		p.SingEbpfTcLocalEthernetIsolatedProcess,

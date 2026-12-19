@@ -216,7 +216,7 @@ NOINLINE int redirect_isolated(struct __sk_buff *skb, const struct sb_tc_control
     return deliver_isolated(skb, control, ethernet, udp_lookup);
 }
 
-INLINE int isolated_delivery(struct __sk_buff *skb, bool legacy, bool udp_only, bool defer_udp_lookup) {
+INLINE int isolated_delivery(struct __sk_buff *skb, bool legacy, bool udp_only, bool defer_udp_lookup, bool use_sockmap) {
     const struct sb_tc_control *control = load_control();
     if (control == 0 || control->enabled == 0U || skb->cb[0] != SB_TC_DELIVERY_MAGIC) return TC_ACT_SHOT;
     bool udp_lookup = defer_udp_lookup && skb->cb[1] == SB_TC_DELIVERY_UDP_LOOKUP;
@@ -249,7 +249,9 @@ INLINE int isolated_delivery(struct __sk_buff *skb, bool legacy, bool udp_only, 
         } else {
             flow.destination_addr[15] = 1U;
         }
-        socket = lookup_udp_socket(skb, control, &flow);
+        socket = use_sockmap
+            ? lookup_udp_socket(skb, control, &flow)
+            : lookup_udp_socket_direct(skb, control, &flow);
     }
     if (socket == 0) {
         increment_stat(SB_TC_STAT_SOCKET_LOOKUP_FAILURE);
@@ -267,18 +269,26 @@ INLINE int isolated_delivery(struct __sk_buff *skb, bool legacy, bool udp_only, 
 }
 
 SEC("classifier/isolated_delivery")
-int sing_ebpf_tc_isolated_delivery(struct __sk_buff *skb) { return isolated_delivery(skb, false, false, false); }
+int sing_ebpf_tc_isolated_delivery(struct __sk_buff *skb) { return isolated_delivery(skb, false, false, false, true); }
 SEC("classifier/isolated_delivery_legacy")
-int sing_ebpf_tc_isolated_delivery_legacy(struct __sk_buff *skb) { return isolated_delivery(skb, true, false, false); }
+int sing_ebpf_tc_isolated_delivery_legacy(struct __sk_buff *skb) { return isolated_delivery(skb, true, false, false, true); }
 SEC("classifier/isolated_delivery_udp")
-int sing_ebpf_tc_isolated_delivery_udp(struct __sk_buff *skb) { return isolated_delivery(skb, true, true, false); }
+int sing_ebpf_tc_isolated_delivery_udp(struct __sk_buff *skb) { return isolated_delivery(skb, true, true, false, true); }
 SEC("classifier/isolated_delivery_sk_lookup")
 int sing_ebpf_tc_isolated_delivery_sk_lookup(struct __sk_buff *skb) {
-    return isolated_delivery(skb, false, false, true);
+    return isolated_delivery(skb, false, false, true, true);
 }
 SEC("classifier/isolated_delivery_sk_lookup_udp")
 int sing_ebpf_tc_isolated_delivery_sk_lookup_udp(struct __sk_buff *skb) {
-    return isolated_delivery(skb, true, true, true);
+    return isolated_delivery(skb, true, true, true, true);
+}
+SEC("classifier/isolated_delivery_direct")
+int sing_ebpf_tc_isolated_delivery_direct(struct __sk_buff *skb) {
+    return isolated_delivery(skb, true, false, false, false);
+}
+SEC("classifier/isolated_delivery_udp_direct")
+int sing_ebpf_tc_isolated_delivery_udp_direct(struct __sk_buff *skb) {
+    return isolated_delivery(skb, true, true, false, false);
 }
 
 // Native netkit runs before the packet crosses the namespace boundary.

@@ -48,10 +48,12 @@ const (
 	TCProgSingEbpfNetkitDelivery                 = "sing_ebpf_netkit_delivery"
 	TCProgSingEbpfSkLookupUdp                    = "sing_ebpf_sk_lookup_udp"
 	TCProgSingEbpfTcIsolatedDelivery             = "sing_ebpf_tc_isolated_delivery"
+	TCProgSingEbpfTcIsolatedDeliveryDirect       = "sing_ebpf_tc_isolated_delivery_direct"
 	TCProgSingEbpfTcIsolatedDeliveryLegacy       = "sing_ebpf_tc_isolated_delivery_legacy"
 	TCProgSingEbpfTcIsolatedDeliverySkLookup     = "sing_ebpf_tc_isolated_delivery_sk_lookup"
 	TCProgSingEbpfTcIsolatedDeliverySkLookupUdp  = "sing_ebpf_tc_isolated_delivery_sk_lookup_udp"
 	TCProgSingEbpfTcIsolatedDeliveryUdp          = "sing_ebpf_tc_isolated_delivery_udp"
+	TCProgSingEbpfTcIsolatedDeliveryUdpDirect    = "sing_ebpf_tc_isolated_delivery_udp_direct"
 	TCProgSingEbpfTcIsolatedReturn               = "sing_ebpf_tc_isolated_return"
 	TCProgSingEbpfTcLocalEthernetIsolated        = "sing_ebpf_tc_local_ethernet_isolated"
 	TCProgSingEbpfTcLocalEthernetIsolatedProcess = "sing_ebpf_tc_local_ethernet_isolated_process"
@@ -106,10 +108,12 @@ type TCProgramSpecs struct {
 	SingEbpfNetkitDelivery                 *ebpf.ProgramSpec `ebpf:"sing_ebpf_netkit_delivery"`
 	SingEbpfSkLookupUdp                    *ebpf.ProgramSpec `ebpf:"sing_ebpf_sk_lookup_udp"`
 	SingEbpfTcIsolatedDelivery             *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery"`
+	SingEbpfTcIsolatedDeliveryDirect       *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_direct"`
 	SingEbpfTcIsolatedDeliveryLegacy       *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_legacy"`
 	SingEbpfTcIsolatedDeliverySkLookup     *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_sk_lookup"`
 	SingEbpfTcIsolatedDeliverySkLookupUdp  *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_sk_lookup_udp"`
 	SingEbpfTcIsolatedDeliveryUdp          *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_udp"`
+	SingEbpfTcIsolatedDeliveryUdpDirect    *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_delivery_udp_direct"`
 	SingEbpfTcIsolatedReturn               *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_isolated_return"`
 	SingEbpfTcLocalEthernetIsolated        *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_local_ethernet_isolated"`
 	SingEbpfTcLocalEthernetIsolatedProcess *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_local_ethernet_isolated_process"`
@@ -258,10 +262,12 @@ type TCPrograms struct {
 	SingEbpfNetkitDelivery                 *ebpf.Program `ebpf:"sing_ebpf_netkit_delivery"`
 	SingEbpfSkLookupUdp                    *ebpf.Program `ebpf:"sing_ebpf_sk_lookup_udp"`
 	SingEbpfTcIsolatedDelivery             *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery"`
+	SingEbpfTcIsolatedDeliveryDirect       *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_direct"`
 	SingEbpfTcIsolatedDeliveryLegacy       *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_legacy"`
 	SingEbpfTcIsolatedDeliverySkLookup     *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_sk_lookup"`
 	SingEbpfTcIsolatedDeliverySkLookupUdp  *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_sk_lookup_udp"`
 	SingEbpfTcIsolatedDeliveryUdp          *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_udp"`
+	SingEbpfTcIsolatedDeliveryUdpDirect    *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_delivery_udp_direct"`
 	SingEbpfTcIsolatedReturn               *ebpf.Program `ebpf:"sing_ebpf_tc_isolated_return"`
 	SingEbpfTcLocalEthernetIsolated        *ebpf.Program `ebpf:"sing_ebpf_tc_local_ethernet_isolated"`
 	SingEbpfTcLocalEthernetIsolatedProcess *ebpf.Program `ebpf:"sing_ebpf_tc_local_ethernet_isolated_process"`
@@ -276,10 +282,12 @@ func (p *TCPrograms) Close() error {
 		p.SingEbpfNetkitDelivery,
 		p.SingEbpfSkLookupUdp,
 		p.SingEbpfTcIsolatedDelivery,
+		p.SingEbpfTcIsolatedDeliveryDirect,
 		p.SingEbpfTcIsolatedDeliveryLegacy,
 		p.SingEbpfTcIsolatedDeliverySkLookup,
 		p.SingEbpfTcIsolatedDeliverySkLookupUdp,
 		p.SingEbpfTcIsolatedDeliveryUdp,
+		p.SingEbpfTcIsolatedDeliveryUdpDirect,
 		p.SingEbpfTcIsolatedReturn,
 		p.SingEbpfTcLocalEthernetIsolated,
 		p.SingEbpfTcLocalEthernetIsolatedProcess,
