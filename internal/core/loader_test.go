@@ -454,9 +454,51 @@ func TestEmbeddedTCObjectLayout(t *testing.T) {
 		"classifier/isolated_delivery_udp",
 		"classifier/isolated_delivery_sk_lookup",
 		"classifier/isolated_delivery_sk_lookup_udp",
+		"classifier/isolated_delivery_direct",
+		"classifier/isolated_delivery_udp_direct",
 		"sk_lookup",
 		"classifier/isolated_return",
 	})
+}
+
+func TestTCDirectDeliveryProgramsAvoidSockMap(t *testing.T) {
+	for name, loadSpec := range map[string]func() (*CiliumEBPF.CollectionSpec, error){
+		"tc": loadTC, "tc_storage": loadTCStorage,
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec, err := loadSpec()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, section := range []string{
+				"classifier/isolated_delivery_direct",
+				"classifier/isolated_delivery_udp_direct",
+			} {
+				var program *CiliumEBPF.ProgramSpec
+				for _, candidate := range spec.Programs {
+					if candidate.SectionName == section {
+						program = candidate
+						break
+					}
+				}
+				if program == nil {
+					t.Fatalf("missing program section %q", section)
+				}
+				directLookup := false
+				for _, instruction := range program.Instructions {
+					switch instruction.Reference() {
+					case "tc_listener_sockets", "lookup_udp_socket":
+						t.Fatalf("section %q still references %q", section, instruction.Reference())
+					case "lookup_udp_socket_direct":
+						directLookup = true
+					}
+				}
+				if !directLookup {
+					t.Fatalf("section %q does not call lookup_udp_socket_direct", section)
+				}
+			}
+		})
+	}
 }
 
 func TestEmbeddedTCStorageObjectLayout(t *testing.T) {

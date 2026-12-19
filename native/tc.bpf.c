@@ -837,6 +837,29 @@ NOINLINE struct bpf_sock *lookup_udp_socket(struct __sk_buff *skb,
     return sk_lookup_udp(skb, &tuple, tuple_size, BPF_F_CURRENT_NETNS, 0U);
 }
 
+// Direct UDP lookup for kernels that cannot create a SOCKMAP map. This helper
+// must never reference tc_listener_sockets so fallback programs do not carry
+// its relocation.
+NOINLINE struct bpf_sock *lookup_udp_socket_direct(struct __sk_buff *skb,
+    const struct sb_tc_control *control, const struct sb_tc_assign_key *key) {
+    struct bpf_sock_tuple tuple = {};
+    __u32 tuple_size;
+    if (key->family == AF_INET_VALUE) {
+        __builtin_memcpy(&tuple.ipv4.saddr, key->source_addr, 4U);
+        __builtin_memcpy(&tuple.ipv4.daddr, key->destination_addr, 4U);
+        tuple.ipv4.sport = network_order16(key->source_port);
+        tuple.ipv4.dport = network_order16(control->listener_port);
+        tuple_size = sizeof(tuple.ipv4);
+    } else {
+        copy_address((__u8 *)&tuple.ipv6.saddr, key->source_addr);
+        copy_address((__u8 *)&tuple.ipv6.daddr, key->destination_addr);
+        tuple.ipv6.sport = network_order16(key->source_port);
+        tuple.ipv6.dport = network_order16(control->listener_port);
+        tuple_size = sizeof(tuple.ipv6);
+    }
+    return sk_lookup_udp(skb, &tuple, tuple_size, BPF_F_CURRENT_NETNS, 0U);
+}
+
 // The private network namespace is dedicated to the socket-assignment
 // runtime. When this optional program is attached, policy routing has already
 // classified redirected datagrams as local and the transport lookup can pick
