@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"testing"
 
-	core "github.com/CHIZI-0618/sing-ebpf/internal/core"
+	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	"github.com/sagernet/netlink"
 	"golang.org/x/sys/unix"
 )
@@ -58,9 +58,9 @@ func TestTCCleanupSkipsBusyInstanceSlot(t *testing.T) {
 	}
 	const heldIndex = 5
 	name := func(slot int) string {
-		return core.InstanceSlotName("@sing-ebpf-tc-"+strconv.Itoa(device.Attrs().Index), slot)
+		return ownership.InstanceSlotName("@sing-ebpf-tc-"+strconv.Itoa(device.Attrs().Index), slot)
 	}
-	lock, err := core.AcquireInstanceSlotAt(name, heldIndex)
+	lock, err := ownership.AcquireInstanceSlotAt(name, heldIndex)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,8 +73,8 @@ func TestTCCleanupSkipsBusyInstanceSlot(t *testing.T) {
 	if report.Apply {
 		t.Fatal("preview report is marked as apply")
 	}
-	if len(report.Slots) != core.MaxInstanceSlots {
-		t.Fatalf("reported %d slots, want %d", len(report.Slots), core.MaxInstanceSlots)
+	if len(report.Slots) != ownership.MaxInstanceSlots {
+		t.Fatalf("reported %d slots, want %d", len(report.Slots), ownership.MaxInstanceSlots)
 	}
 	if report.Slots[heldIndex].Status != "busy" {
 		t.Fatalf("held slot status = %q, want busy", report.Slots[heldIndex].Status)

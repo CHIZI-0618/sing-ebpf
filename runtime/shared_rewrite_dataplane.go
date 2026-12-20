@@ -13,6 +13,7 @@ import (
 
 	commonEBPF "github.com/CHIZI-0618/sing-ebpf"
 	core "github.com/CHIZI-0618/sing-ebpf/internal/core"
+	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	CiliumEBPF "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/sagernet/netlink"
@@ -46,11 +47,11 @@ type sharedTCInterfaceLock struct {
 }
 
 type sharedTCInterfaceLockHolders struct {
-	slot  *core.InstanceSlot
+	slot  *ownership.InstanceSlot
 	count int
 }
 
-func newSharedTCInterfaceLock(slot *core.InstanceSlot) *sharedTCInterfaceLock {
+func newSharedTCInterfaceLock(slot *ownership.InstanceSlot) *sharedTCInterfaceLock {
 	return &sharedTCInterfaceLock{holders: &sharedTCInterfaceLockHolders{slot: slot, count: 1}}
 }
 
@@ -200,7 +201,7 @@ type sharedRewriteAttachment struct {
 	egressLink    link.Link
 	// localnet is this attachment's lease on the interface's route_localnet,
 	// which other runtimes on the same interface may share.
-	localnet       *core.InstanceLease
+	localnet       *ownership.InstanceLease
 	attachmentType string
 	// icmpFilter/icmpLink are the icmp_echo_reply shared-reply filter, attached
 	// alongside ingressFilter/ingressLink (same interface, same direction)

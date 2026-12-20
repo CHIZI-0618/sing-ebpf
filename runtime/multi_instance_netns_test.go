@@ -13,7 +13,7 @@ import (
 	"time"
 
 	commonEBPF "github.com/CHIZI-0618/sing-ebpf"
-	core "github.com/CHIZI-0618/sing-ebpf/internal/core"
+	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	CiliumEBPF "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/link"
@@ -237,8 +237,8 @@ func TestTCInterfaceSlotReclaimsOnlyItsOwnFilters(t *testing.T) {
 
 	// A live runtime holds slot 0 before anything is reclaimed; this is the
 	// only acquisition that, with slot 0 free, reclaims slot 0's leftovers.
-	live, err := core.AcquireInstanceSlot(func(slot int) string {
-		return core.InstanceSlotName("@sing-ebpf-tc-"+strconv.Itoa(self.Attrs().Index), slot)
+	live, err := ownership.AcquireInstanceSlot(func(slot int) string {
+		return ownership.InstanceSlotName("@sing-ebpf-tc-"+strconv.Itoa(self.Attrs().Index), slot)
 	})
 	if err != nil || live.Index() != 0 {
 		t.Fatalf("hold slot 0 for a live runtime: slot=%d err=%v", live.Index(), err)

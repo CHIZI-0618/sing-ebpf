@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	core "github.com/CHIZI-0618/sing-ebpf/internal/core"
+	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
@@ -44,18 +44,18 @@ func tcSysctlLeaseKey(path string) string {
 // lockTCSysctlLease serializes the read-modify-write of a shared setting with
 // the lease bookkeeping of every other runtime.
 func lockTCSysctlLease(key string) (io.Closer, error) {
-	return core.AcquireInstanceMutex("lease/"+key, core.DefaultInstanceMutexTimeout)
+	return ownership.AcquireInstanceMutex("lease/"+key, ownership.DefaultInstanceMutexTimeout)
 }
 
 // otherTCSysctlLeases lists the values of the other runtimes' leases on key.
 // It reports false if they cannot be listed.
-func otherTCSysctlLeases(key string, own *core.InstanceLease) ([]string, bool) {
-	values, err := core.InstanceLeaseValues(key, own)
+func otherTCSysctlLeases(key string, own *ownership.InstanceLease) ([]string, bool) {
+	values, err := ownership.InstanceLeaseValues(key, own)
 	return values, err == nil
 }
 
 // lastTCSysctlLease reports whether own is known to be the only lease on key.
-func lastTCSysctlLease(key string, own *core.InstanceLease) bool {
+func lastTCSysctlLease(key string, own *ownership.InstanceLease) bool {
 	values, listed := otherTCSysctlLeases(key, own)
 	return listed && len(values) == 0
 }
@@ -73,11 +73,11 @@ func inheritedTCSysctlRestore(key string) string {
 }
 
 // renewTCSysctlLease makes *lease carry restore.
-func renewTCSysctlLease(key string, lease **core.InstanceLease, restore string) error {
+func renewTCSysctlLease(key string, lease **ownership.InstanceLease, restore string) error {
 	if *lease != nil && (*lease).Value() == restore {
 		return nil
 	}
-	next, err := core.AcquireInstanceLease(key, restore)
+	next, err := ownership.AcquireInstanceLease(key, restore)
 	if err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func readTCSysctl(path string) (string, error) {
 
 // claimSharedRewriteLocalnet enables route_localnet on the interface and holds
 // a lease on it.
-func claimSharedRewriteLocalnet(interfaceName string, lease **core.InstanceLease) error {
+func claimSharedRewriteLocalnet(interfaceName string, lease **ownership.InstanceLease) error {
 	path := sharedRewriteLocalnetPath(interfaceName)
 	key := tcSysctlLeaseKey(path)
 	if *lease != nil {
@@ -138,7 +138,7 @@ func claimSharedRewriteLocalnet(interfaceName string, lease **core.InstanceLease
 
 // releaseSharedRewriteLocalnet gives up a route_localnet lease. The last
 // holder disables the setting again if a holder had enabled it.
-func releaseSharedRewriteLocalnet(interfaceName string, lease **core.InstanceLease) error {
+func releaseSharedRewriteLocalnet(interfaceName string, lease **ownership.InstanceLease) error {
 	if *lease == nil {
 		return nil
 	}

@@ -11,7 +11,7 @@ import (
 	"strconv"
 
 	commonEBPF "github.com/CHIZI-0618/sing-ebpf"
-	core "github.com/CHIZI-0618/sing-ebpf/internal/core"
+	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	"github.com/sagernet/netlink"
 	"github.com/sagernet/netlink/nl"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -52,12 +52,12 @@ func startTCPolicyRouting(enableIPv6 bool) (*tcPolicyRouting, error) {
 	// lock name, which extracted, in-tree and single-instance versions hold
 	// exclusively, so only one of them or a slot-0 runtime of this build may
 	// reclaim the identifiers they share.
-	lock, err := core.AcquireInstanceSlot(func(slot int) string {
-		return core.InstanceSlotName("@sing-ebpf-tc-routing", slot)
+	lock, err := ownership.AcquireInstanceSlot(func(slot int) string {
+		return ownership.InstanceSlotName("@sing-ebpf-tc-routing", slot)
 	})
 	if err != nil {
-		if errors.Is(err, core.ErrInstanceSlotsExhausted) {
-			return nil, E.New("TC eBPF policy routing is already managed by ", core.MaxInstanceSlots, " sing-ebpf runtimes")
+		if errors.Is(err, ownership.ErrInstanceSlotsExhausted) {
+			return nil, E.New("TC eBPF policy routing is already managed by ", ownership.MaxInstanceSlots, " sing-ebpf runtimes")
 		}
 		return nil, E.Cause(err, "lock TC eBPF policy routing")
 	}
@@ -81,7 +81,7 @@ func startTCPolicyRouting(enableIPv6 bool) (*tcPolicyRouting, error) {
 	// Selection reads the live policy database, and what it picks is claimed
 	// only once the routes and rules below exist. Another runtime must not
 	// select in between.
-	allocation, err := core.AcquireInstanceMutex("tc-routing", core.DefaultInstanceMutexTimeout)
+	allocation, err := ownership.AcquireInstanceMutex("tc-routing", ownership.DefaultInstanceMutexTimeout)
 	if err != nil {
 		return cleanup(err)
 	}
@@ -311,7 +311,7 @@ func tcPreferredPolicyIdentifiers(slot int) tcPolicyIdentifiers {
 
 // tcDynamicPolicyTableMin keeps every other selection out of the tables the
 // slots prefer, so no runtime holds another slot's preferred identifiers.
-const tcDynamicPolicyTableMin = tcPolicyRoutingTable + core.MaxInstanceSlots
+const tcDynamicPolicyTableMin = tcPolicyRoutingTable + ownership.MaxInstanceSlots
 
 // allocateTCPolicyIdentifiers selects identifiers no live policy state uses for
 // the runtime holding routing slot slot.

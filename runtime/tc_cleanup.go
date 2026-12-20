@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strconv"
 
-	core "github.com/CHIZI-0618/sing-ebpf/internal/core"
+	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	"github.com/sagernet/netlink"
 
 	"golang.org/x/sys/unix"
@@ -64,16 +64,16 @@ func CleanupStaleTCFilters(interfaceName string, apply bool) (TCCleanupReport, e
 		InterfaceIndex: device.Attrs().Index,
 		Apply:          apply,
 		Scope:          "classic clsact BPF filters only; TCX links and clsact qdisc are not modified",
-		Slots:          make([]TCCleanupSlotResult, 0, core.MaxInstanceSlots),
+		Slots:          make([]TCCleanupSlotResult, 0, ownership.MaxInstanceSlots),
 		Findings:       make([]TCCleanupFilterResult, 0),
 	}
 	name := func(slot int) string {
-		return core.InstanceSlotName("@sing-ebpf-tc-"+strconv.Itoa(device.Attrs().Index), slot)
+		return ownership.InstanceSlotName("@sing-ebpf-tc-"+strconv.Itoa(device.Attrs().Index), slot)
 	}
 
-	for slotIndex := range core.MaxInstanceSlots {
-		slot, slotErr := core.AcquireInstanceSlotAt(name, slotIndex)
-		if errors.Is(slotErr, core.ErrInstanceSlotBusy) {
+	for slotIndex := range ownership.MaxInstanceSlots {
+		slot, slotErr := ownership.AcquireInstanceSlotAt(name, slotIndex)
+		if errors.Is(slotErr, ownership.ErrInstanceSlotBusy) {
 			report.Slots = append(report.Slots, TCCleanupSlotResult{Index: slotIndex, Status: "busy"})
 			continue
 		}

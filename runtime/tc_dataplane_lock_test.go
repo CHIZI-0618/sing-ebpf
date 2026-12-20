@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	commonEBPF "github.com/CHIZI-0618/sing-ebpf"
-	core "github.com/CHIZI-0618/sing-ebpf/internal/core"
+	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	"github.com/sagernet/netlink"
 	E "github.com/sagernet/sing/common/exceptions"
 )
@@ -24,7 +24,7 @@ const testTCInterfaceLockIndex = 0x7f00
 func tcLockHeld(t *testing.T, index int) bool {
 	t.Helper()
 	probe, err := net.ListenUnixgram("unixgram", &net.UnixAddr{
-		Name: core.InstanceSlotName("@sing-ebpf-tc-"+strconv.Itoa(index), 0),
+		Name: ownership.InstanceSlotName("@sing-ebpf-tc-"+strconv.Itoa(index), 0),
 		Net:  "unixgram",
 	})
 	if err != nil {
@@ -57,13 +57,13 @@ func forceTCClsact(t *testing.T) {
 // slot is released with its holder and taken by the next runtime, and slots
 // are not shared with any other index.
 func TestTCInterfaceLockSlotsArePerIndex(t *testing.T) {
-	held := make([]*core.InstanceSlot, 0, core.MaxInstanceSlots)
+	held := make([]*ownership.InstanceSlot, 0, ownership.MaxInstanceSlots)
 	t.Cleanup(func() {
 		for _, slot := range held {
 			_ = slot.Close()
 		}
 	})
-	for want := range core.MaxInstanceSlots {
+	for want := range ownership.MaxInstanceSlots {
 		slot, err := acquireTCInterfaceLock("runtime", testTCInterfaceLockIndex)
 		if err != nil {
 			t.Fatalf("acquire slot %d: %v", want, err)

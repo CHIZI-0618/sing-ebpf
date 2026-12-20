@@ -14,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	E "github.com/sagernet/sing/common/exceptions"
 
 	CiliumEBPF "github.com/cilium/ebpf"
@@ -205,7 +206,7 @@ func shareCgroupLock(cgroupFile *os.File) error {
 					"or by an earlier close of one that did not finish: ",
 				"lock cgroup")
 		}
-		time.Sleep(instanceMutexRetry)
+		time.Sleep(ownership.InstanceMutexRetryInterval)
 	}
 }
 
@@ -215,15 +216,15 @@ func shareCgroupLock(cgroupFile *os.File) error {
 // slot and only those. Slot names live in the caller's network namespace, as
 // do the redirect routes a backend depends on, so backends sharing a cgroup are
 // expected to share one.
-func acquireCgroupSlot(cgroupFile *os.File) (*InstanceSlot, error) {
+func acquireCgroupSlot(cgroupFile *os.File) (*ownership.InstanceSlot, error) {
 	var status unix.Stat_t
 	if err := unix.Fstat(int(cgroupFile.Fd()), &status); err != nil {
 		return nil, eBPFOperationError("inspect cgroup", err)
 	}
 	base := "@sing-ebpf-cgroup-" + strconv.FormatUint(uint64(status.Dev), 16) + "-" + strconv.FormatUint(status.Ino, 16)
-	slot, err := AcquireInstanceSlot(func(slot int) string { return InstanceSlotName(base, slot) })
-	if errors.Is(err, ErrInstanceSlotsExhausted) {
-		return nil, E.New("cgroup is already managed by ", MaxInstanceSlots, " sing-ebpf interception backends")
+	slot, err := ownership.AcquireInstanceSlot(func(slot int) string { return ownership.InstanceSlotName(base, slot) })
+	if errors.Is(err, ownership.ErrInstanceSlotsExhausted) {
+		return nil, E.New("cgroup is already managed by ", ownership.MaxInstanceSlots, " sing-ebpf interception backends")
 	}
 	if err != nil {
 		return nil, E.Cause(err, "lock cgroup slot")
@@ -333,7 +334,7 @@ func cgroupProgramSlot(name string) int {
 			continue
 		}
 		slot, err := strconv.ParseUint(suffix, 16, 8)
-		if err == nil && slot > 0 && slot < MaxInstanceSlots {
+		if err == nil && slot > 0 && slot < ownership.MaxInstanceSlots {
 			return int(slot)
 		}
 	}

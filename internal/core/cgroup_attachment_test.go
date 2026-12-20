@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	CiliumEBPF "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"golang.org/x/sys/unix"
@@ -220,7 +221,7 @@ func TestReclaimableCgroupProgram(t *testing.T) {
 // on: every slot's name fits the kernel's limit and reads back as that slot.
 func TestCgroupKernelProgramNamesIdentifyTheirSlot(t *testing.T) {
 	for _, definition := range cgroupProgramDefinitions {
-		for slot := range MaxInstanceSlots {
+		for slot := range ownership.MaxInstanceSlots {
 			name := cgroupKernelProgramName(definition.kernelProgramName, slot)
 			if len(name) > kernelObjectNameLimit {
 				t.Errorf("slot %d name %q exceeds the kernel's 15-byte limit", slot, name)

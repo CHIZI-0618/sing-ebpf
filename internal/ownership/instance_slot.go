@@ -1,6 +1,6 @@
 //go:build with_ebpf && (linux || android)
 
-package core
+package ownership
 
 import (
 	"bufio"
@@ -105,8 +105,9 @@ func InstanceSlotName(base string, slot int) string {
 	return base + "/" + strconv.Itoa(slot)
 }
 
-// instanceMutexRetry is the interval between attempts to take a busy mutex.
-const instanceMutexRetry = 5 * time.Millisecond
+// InstanceMutexRetryInterval is the interval between attempts to take a busy
+// mutex or slot in the same shared namespace.
+const InstanceMutexRetryInterval = 5 * time.Millisecond
 
 // DefaultInstanceMutexTimeout bounds how long a short critical section shared
 // with other instances may be waited for. The holders only run a few netlink
@@ -128,7 +129,7 @@ func AcquireInstanceMutex(name string, timeout time.Duration) (io.Closer, error)
 		if !time.Now().Before(deadline) {
 			return nil, E.Cause(err, "lock sing-ebpf ", name, ": held by another instance for more than ", timeout)
 		}
-		time.Sleep(instanceMutexRetry)
+		time.Sleep(InstanceMutexRetryInterval)
 	}
 }
 

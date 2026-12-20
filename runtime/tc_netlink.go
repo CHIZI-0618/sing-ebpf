@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	commonEBPF "github.com/CHIZI-0618/sing-ebpf"
-	core "github.com/CHIZI-0618/sing-ebpf/internal/core"
+	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	"github.com/sagernet/netlink"
 	E "github.com/sagernet/sing/common/exceptions"
 
@@ -21,13 +21,13 @@ import (
 // keeps the historical lock name so extracted, in-tree and pre-multi-instance
 // builds, which all use it exclusively, never share their filter names with a
 // slot of this build.
-func acquireTCInterfaceLock(interfaceName string, interfaceIndex int) (*core.InstanceSlot, error) {
-	slot, err := core.AcquireInstanceSlot(func(slot int) string {
-		return core.InstanceSlotName("@sing-ebpf-tc-"+strconv.Itoa(interfaceIndex), slot)
+func acquireTCInterfaceLock(interfaceName string, interfaceIndex int) (*ownership.InstanceSlot, error) {
+	slot, err := ownership.AcquireInstanceSlot(func(slot int) string {
+		return ownership.InstanceSlotName("@sing-ebpf-tc-"+strconv.Itoa(interfaceIndex), slot)
 	})
 	if err != nil {
-		if errors.Is(err, core.ErrInstanceSlotsExhausted) {
-			return nil, E.New("interface ", interfaceName, " is already managed by ", core.MaxInstanceSlots, " sing-ebpf runtimes")
+		if errors.Is(err, ownership.ErrInstanceSlotsExhausted) {
+			return nil, E.New("interface ", interfaceName, " is already managed by ", ownership.MaxInstanceSlots, " sing-ebpf runtimes")
 		}
 		return nil, E.Cause(err, "lock TC eBPF interface ", interfaceName)
 	}

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	E "github.com/sagernet/sing/common/exceptions"
 
 	CiliumEBPF "github.com/cilium/ebpf"
@@ -60,7 +61,7 @@ var cgroupProgramDefinitions = [cgroupProgramCount]cgroupProgramDefinition{
 type cgroupRuntime struct {
 	selections   BackendSelections
 	cgroupFile   *os.File
-	slot         *InstanceSlot
+	slot         *ownership.InstanceSlot
 	maps         map[string]*CiliumEBPF.Map
 	mapMetadata  map[string]mapMetadata
 	programs     []*CiliumEBPF.Program

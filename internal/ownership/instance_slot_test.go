@@ -1,6 +1,6 @@
 //go:build with_ebpf && (linux || android)
 
-package core
+package ownership
 
 import (
 	"errors"
