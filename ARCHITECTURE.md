@@ -25,6 +25,34 @@ It must not depend on `github.com/sagernet/sing-box`, `sing-tun`, a fork of
 Consumers depend on this module in one direction and remain responsible for
 interpreting their own configuration and route rules.
 
+## Go package boundaries
+
+The root package is the public façade. `internal/core` owns kernel-facing
+program/map ABI, object loading, backend state and per-data-plane operations.
+Its cgroup, TC assignment and shared packet-rewrite implementations remain
+separate backend types and separate packet paths; common helpers are limited to
+the facilities that genuinely share ABI or attachment behavior. Do not merge
+their per-packet policy or state transitions merely to reduce file count.
+
+The smaller internal packages have narrower dependency-free responsibilities:
+
+- `internal/policy` contains application-neutral policy values and final
+  actions. It has no BPF key encoding, map, hook or sing-box rule semantics.
+- `internal/selection` contains the value model for requested/probed/verified
+  backend selection and bounded fallback history. Each data-plane owner still
+  performs its own probes, loads, attaches and state transitions.
+- `internal/ownership` coordinates process-external instance slots, short
+  critical-section locks and enumerable leases. It owns no network policy or
+  BPF data-plane state.
+- `runtime` owns longer-lived network setup, reconciliation, rollback and
+  maintenance scheduling, while backend handles and kernel resources remain
+  owned by `internal/core`.
+
+These boundaries are intentionally asymmetric: shared value and ownership
+primitives may be reused, but packet-path logic is not routed through a common
+runtime abstraction. A new package is justified only when its dependencies can
+remain one-way and it removes a real ownership or semantic coupling.
+
 ## Data-plane ownership matrix
 
 | Path | Root package owns | `runtime` owns | Consumer owns |
@@ -199,7 +227,7 @@ state solely because a numeric handle matches.
 
 Several runtimes and backends may share an interface, a cgroup and a network
 namespace. Kernel state that has to be told apart between them is keyed by an
-instance slot (`internal/core/instance_slot.go`): clsact filter names and
+instance slot (`internal/ownership/instance_slot.go`): clsact filter names and
 handles by an interface slot and a make-before-break generation, preferred
 policy-routing identifiers by a routing slot, and cgroup program names by a
 cgroup slot. A slot is an abstract unix socket bound for the owner's lifetime,
