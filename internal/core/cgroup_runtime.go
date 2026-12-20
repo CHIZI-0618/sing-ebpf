@@ -112,7 +112,7 @@ func (b *CgroupBackend) Diagnostics() CgroupDiagnostics {
 			} {
 				selection := result.Selections[name]
 				if loaded {
-					selection.activate(backend, "object_load")
+					selection.Activate(backend, "object_load")
 				}
 				if name == "udp_release" && result.UDP.ReleaseFallbackReason != "" {
 					selection.FallbackReason = result.UDP.ReleaseFallbackReason
@@ -127,7 +127,7 @@ func (b *CgroupBackend) Diagnostics() CgroupDiagnostics {
 		attachment := result.Selections["cgroup_attachment"]
 		attachment.Requested = "bpf_link"
 		if result.AttachMode != "disabled" {
-			attachment.activate(result.AttachMode, "attach")
+			attachment.Activate(result.AttachMode, "attach")
 		} else {
 			attachment.Selected, attachment.Verified = "", false
 		}

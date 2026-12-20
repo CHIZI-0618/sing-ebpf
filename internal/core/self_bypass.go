@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	selectionModel "github.com/CHIZI-0618/sing-ebpf/internal/selection"
 	CiliumEBPF "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/btf"
@@ -164,16 +165,11 @@ type SelfBypassDiagnostics struct {
 // SelfBypassFallbackAttempt records one rejected candidate in selection order.
 // Detail is deliberately bounded so verifier logs cannot make diagnostics
 // unbounded or expose an implementation-sized error payload.
-type SelfBypassFallbackAttempt struct {
-	Candidate string `json:"candidate"`
-	Stage     string `json:"stage"`
-	Reason    string `json:"reason"`
-	Detail    string `json:"detail,omitempty"`
-}
+type SelfBypassFallbackAttempt = selectionModel.FallbackAttempt
 
 const (
-	maxSelfBypassFallbackAttempts = 16
-	maxSelfBypassFallbackDetail   = 240
+	maxSelfBypassFallbackAttempts = selectionModel.MaxFallbackAttempts
+	maxSelfBypassFallbackDetail   = selectionModel.MaxFallbackDetail
 )
 
 // SocketRegistration is the lifecycle token returned for a userspace-published
@@ -481,7 +477,7 @@ func (b *SelfBypass) recordFallbackAttemptLocked(candidate, stage, reason string
 	if stage == "helper_probe" || stage == "ownership" || stage == "owner" || stage == "path_detect" {
 		return
 	}
-	b.fallbackAttempts = append(b.fallbackAttempts, fallbackAttempt(candidate, stage, reason, err))
+	b.fallbackAttempts = append(b.fallbackAttempts, selectionModel.NewFallbackAttempt(candidate, stage, reason, err))
 }
 
 func (b *SelfBypass) setCookiePathDiagnosticsLocked(mode SelfBypassMode) {
@@ -902,7 +898,7 @@ func (b *SelfBypass) Diagnostics() SelfBypassDiagnostics {
 	attachment := result.Selections["self_attachment"]
 	for _, programLink := range b.links {
 		if legacy, ok := programLink.(*legacyCgroupProgramLink); ok && legacy.fallbackErr != nil {
-			attachment.rejected("bpf_link", "attach", "bpf_link_unavailable", legacy.fallbackErr)
+			attachment.Reject("bpf_link", "attach", "bpf_link_unavailable", legacy.fallbackErr)
 		}
 	}
 	result.Selections["self_attachment"] = attachment

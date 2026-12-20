@@ -5,7 +5,6 @@ package core
 import (
 	"errors"
 	"reflect"
-	"strings"
 	"testing"
 
 	CiliumEBPF "github.com/cilium/ebpf"
@@ -86,23 +85,6 @@ func TestTCSelectionDoesNotDropWorkingSockmap(t *testing.T) {
 	}
 	if attempts := len(states["tcp_listener"].FallbackAttempts); attempts != 0 {
 		t.Fatalf("successful SOCKMAP path recorded %d fallback attempts", attempts)
-	}
-}
-
-func TestBackendSelectionTransitions(t *testing.T) {
-	s := BackendSelection{Requested: "sk_storage", Probed: "pass", Stage: "probe"}
-	if s.Verified || s.Selected != "" {
-		t.Fatal("preflight advertised an active backend")
-	}
-	s.Reject("sk_storage", "object_load", "verifier_rejected", errors.New(strings.Repeat("x", 4096)))
-	s.Verify("cookie_hash", "object_load")
-	if !s.Verified || s.Selected != "cookie_hash" || s.FallbackReason != "verifier_rejected" || len(s.FallbackAttempts) != 1 {
-		t.Fatalf("lost actual fallback transition: %+v", s)
-	}
-	copy := s.Snapshot()
-	copy.FallbackAttempts[0].Reason = "changed"
-	if s.FallbackAttempts[0].Reason != "verifier_rejected" || len(s.FallbackAttempts[0].Detail) > maxSelfBypassFallbackDetail+3 {
-		t.Fatal("snapshot aliases the owner or error is unbounded")
 	}
 }
 
