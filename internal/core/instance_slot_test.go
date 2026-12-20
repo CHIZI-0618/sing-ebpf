@@ -54,6 +54,30 @@ func TestAcquireInstanceSlotTakesTheFirstFreeSlot(t *testing.T) {
 	}
 }
 
+func TestAcquireInstanceSlotAt(t *testing.T) {
+	base := testInstanceName("slot-at")
+	name := func(slot int) string { return InstanceSlotName(base, slot) }
+	first, err := AcquireInstanceSlotAt(name, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if first.Index() != 3 {
+		t.Fatalf("slot index = %d, want 3", first.Index())
+	}
+	if _, err = AcquireInstanceSlotAt(name, 3); !errors.Is(err, ErrInstanceSlotBusy) {
+		t.Fatalf("acquiring held slot: %v, want ErrInstanceSlotBusy", err)
+	}
+	if _, err = AcquireInstanceSlotAt(name, MaxInstanceSlots); err == nil {
+		t.Fatal("acquiring an out-of-range slot succeeded")
+	}
+	other, err := AcquireInstanceSlotAt(name, 4)
+	if err != nil {
+		t.Fatalf("acquiring another slot: %v", err)
+	}
+	defer other.Close()
+}
+
 func TestInstanceSlotNameKeepsTheLegacyNameForSlotZero(t *testing.T) {
 	if got := InstanceSlotName("@sing-ebpf-tc-7", 0); got != "@sing-ebpf-tc-7" {
 		t.Fatalf("slot 0 name = %q, want the name single-instance builds lock", got)

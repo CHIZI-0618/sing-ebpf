@@ -36,6 +36,9 @@ const MaxInstanceSlots = 16
 // held by a live sing-ebpf instance.
 var ErrInstanceSlotsExhausted = errors.New("every sing-ebpf instance slot is in use")
 
+// ErrInstanceSlotBusy reports that a specific sing-ebpf instance slot is held.
+var ErrInstanceSlotBusy = errors.New("sing-ebpf instance slot is in use")
+
 // InstanceSlot is one held slot of a shared resource.
 type InstanceSlot struct {
 	connection *net.UnixConn
@@ -67,15 +70,31 @@ func (s *InstanceSlot) Close() error {
 // older builds used for their exclusive lock on the same resource.
 func AcquireInstanceSlot(name func(slot int) string) (*InstanceSlot, error) {
 	for slot := range MaxInstanceSlots {
-		connection, err := bindAbstractSocket(name(slot))
+		instanceSlot, err := AcquireInstanceSlotAt(name, slot)
 		if err == nil {
-			return &InstanceSlot{connection: connection, index: slot}, nil
+			return instanceSlot, nil
 		}
-		if !errors.Is(err, unix.EADDRINUSE) {
+		if !errors.Is(err, ErrInstanceSlotBusy) {
 			return nil, err
 		}
 	}
 	return nil, ErrInstanceSlotsExhausted
+}
+
+// AcquireInstanceSlotAt binds one specific slot name. It returns
+// ErrInstanceSlotBusy when another live instance holds that slot.
+func AcquireInstanceSlotAt(name func(slot int) string, slot int) (*InstanceSlot, error) {
+	if slot < 0 || slot >= MaxInstanceSlots {
+		return nil, E.New("invalid sing-ebpf instance slot ", slot)
+	}
+	connection, err := bindAbstractSocket(name(slot))
+	if errors.Is(err, unix.EADDRINUSE) {
+		return nil, ErrInstanceSlotBusy
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &InstanceSlot{connection: connection, index: slot}, nil
 }
 
 // InstanceSlotName returns base for slot 0 and base/slot otherwise.
