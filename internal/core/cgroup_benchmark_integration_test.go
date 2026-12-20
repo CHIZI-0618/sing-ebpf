@@ -219,7 +219,10 @@ func benchmarkCgroupConnect4SelfBypass(b *testing.B, direct bool) {
 	if program == nil {
 		b.Fatal("cgroup connect4 program was not loaded")
 	}
-	loadSpec := cgroupLoadSpec(runtimeState)
+	loadSpec, err := cgroupLoadSpec(runtimeState)
+	if err != nil {
+		b.Fatal(err)
+	}
 	spec, err := loadSpec()
 	if err != nil {
 		b.Fatal(err)

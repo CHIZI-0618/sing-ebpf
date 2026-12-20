@@ -65,7 +65,11 @@ func (b *CgroupBackend) loadCgroupObjectPrograms() ([]*CiliumEBPF.Program, error
 	}
 	normalSelections := selections
 	normalSlots := slots
-	loadSpec := withCgroupNetnsFilter(cgroupLoadSpec(b.runtime), b.netnsCookie)
+	selectedSpec, err := cgroupLoadSpec(b.runtime)
+	if err != nil {
+		return nil, err
+	}
+	loadSpec := withCgroupNetnsFilter(selectedSpec, b.netnsCookie)
 	normalMaps := b.runtime.maps
 	loaded, err := loadObjectPrograms(loadSpec, normalMaps, normalSelections)
 	if err != nil && (b.runtime.getpeername4_supported || b.runtime.getpeername6_supported) {
@@ -78,7 +82,11 @@ func (b *CgroupBackend) loadCgroupObjectPrograms() ([]*CiliumEBPF.Program, error
 	if err != nil && b.runtime.coarse_time_supported && coarseTimeUnavailable(err) {
 		b.runtime.rejectSelection("udp_time", "coarse", "object_load", "coarse_object_load_failed", err)
 		b.runtime.coarse_time_supported = false
-		loadSpec = withCgroupNetnsFilter(cgroupLoadSpec(b.runtime), b.netnsCookie)
+		selectedSpec, err = cgroupLoadSpec(b.runtime)
+		if err != nil {
+			return nil, err
+		}
+		loadSpec = withCgroupNetnsFilter(selectedSpec, b.netnsCookie)
 		loaded, err = loadObjectPrograms(loadSpec, normalMaps, normalSelections)
 	}
 	if err != nil {
@@ -118,53 +126,58 @@ func (b *CgroupBackend) loadCgroupObjectPrograms() ([]*CiliumEBPF.Program, error
 	return programs, nil
 }
 
-func cgroupLoadSpec(runtimeState *cgroupRuntime) func() (*CiliumEBPF.CollectionSpec, error) {
-	if runtimeState.bypass_marks {
-		if runtimeState.direct_tgid {
-			if runtimeState.sk_storage {
-				if runtimeState.coarse_time_supported {
-					return loadCgroupTGIDMarkStorageCoarse
-				}
-				return loadCgroupTGIDMarkStorage
-			}
-			if runtimeState.coarse_time_supported {
-				return loadCgroupTGIDMarkCoarse
-			}
-			return loadCgroupTGIDMark
-		}
-		if runtimeState.sk_storage {
-			if runtimeState.coarse_time_supported {
-				return loadCgroupMarkStorageCoarse
-			}
-			return loadCgroupMarkStorage
-		}
-		if runtimeState.coarse_time_supported {
-			return loadCgroupMarkCoarse
-		}
-		return loadCgroupMark
+func cgroupLoadSpec(runtimeState *cgroupRuntime) (func() (*CiliumEBPF.CollectionSpec, error), error) {
+	variant, loaded := findCgroupObjectVariant(
+		runtimeState.direct_tgid,
+		runtimeState.bypass_marks,
+		runtimeState.sk_storage,
+		runtimeState.coarse_time_supported,
+	)
+	if !loaded {
+		return nil, E.New("no generated cgroup object matches the selected feature set")
 	}
-	if runtimeState.direct_tgid {
-		if runtimeState.sk_storage {
-			if runtimeState.coarse_time_supported {
-				return loadCgroupTGIDStorageCoarse
-			}
-			return loadCgroupTGIDStorage
+	return variant.load, nil
+}
+
+type cgroupObjectVariant struct {
+	name       string
+	directTGID bool
+	bypassMark bool
+	skStorage  bool
+	coarseTime bool
+	load       func() (*CiliumEBPF.CollectionSpec, error)
+}
+
+// cgroupObjectVariants is the single runtime selection matrix for generated
+// cgroup objects. Keep its four feature dimensions aligned with generate.go,
+// native/cgroup_*.bpf.c, and the object-matrix tests below.
+var cgroupObjectVariants = [...]cgroupObjectVariant{
+	{name: "cgroup", load: loadCgroup},
+	{name: "cgroup_mark", bypassMark: true, load: loadCgroupMark},
+	{name: "cgroup_storage", skStorage: true, load: loadCgroupStorage},
+	{name: "cgroup_mark_storage", bypassMark: true, skStorage: true, load: loadCgroupMarkStorage},
+	{name: "cgroup_coarse", coarseTime: true, load: loadCgroupCoarse},
+	{name: "cgroup_mark_coarse", bypassMark: true, coarseTime: true, load: loadCgroupMarkCoarse},
+	{name: "cgroup_storage_coarse", skStorage: true, coarseTime: true, load: loadCgroupStorageCoarse},
+	{name: "cgroup_mark_storage_coarse", bypassMark: true, skStorage: true, coarseTime: true, load: loadCgroupMarkStorageCoarse},
+	{name: "cgroup_tgid", directTGID: true, load: loadCgroupTGID},
+	{name: "cgroup_tgid_mark", directTGID: true, bypassMark: true, load: loadCgroupTGIDMark},
+	{name: "cgroup_tgid_storage", directTGID: true, skStorage: true, load: loadCgroupTGIDStorage},
+	{name: "cgroup_tgid_mark_storage", directTGID: true, bypassMark: true, skStorage: true, load: loadCgroupTGIDMarkStorage},
+	{name: "cgroup_tgid_coarse", directTGID: true, coarseTime: true, load: loadCgroupTGIDCoarse},
+	{name: "cgroup_tgid_mark_coarse", directTGID: true, bypassMark: true, coarseTime: true, load: loadCgroupTGIDMarkCoarse},
+	{name: "cgroup_tgid_storage_coarse", directTGID: true, skStorage: true, coarseTime: true, load: loadCgroupTGIDStorageCoarse},
+	{name: "cgroup_tgid_mark_storage_coarse", directTGID: true, bypassMark: true, skStorage: true, coarseTime: true, load: loadCgroupTGIDMarkStorageCoarse},
+}
+
+func findCgroupObjectVariant(directTGID, bypassMark, skStorage, coarseTime bool) (cgroupObjectVariant, bool) {
+	for _, variant := range cgroupObjectVariants {
+		if variant.directTGID == directTGID && variant.bypassMark == bypassMark &&
+			variant.skStorage == skStorage && variant.coarseTime == coarseTime {
+			return variant, true
 		}
-		if runtimeState.coarse_time_supported {
-			return loadCgroupTGIDCoarse
-		}
-		return loadCgroupTGID
 	}
-	if runtimeState.sk_storage {
-		if runtimeState.coarse_time_supported {
-			return loadCgroupStorageCoarse
-		}
-		return loadCgroupStorage
-	}
-	if runtimeState.coarse_time_supported {
-		return loadCgroupCoarse
-	}
-	return loadCgroup
+	return cgroupObjectVariant{}, false
 }
 
 func (b *CgroupBackend) disableUDPReleaseObserver() error {
