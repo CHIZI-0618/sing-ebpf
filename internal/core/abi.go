@@ -14,13 +14,6 @@ const (
 	addressFamilyIPv6 = 10
 )
 
-type UIDRange struct {
-	Start uint32
-	End   uint32
-}
-
-type MACAddress [6]byte
-
 type tcMACKey struct {
 	Address  MACAddress
 	Reserved [2]byte
