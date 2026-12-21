@@ -96,6 +96,9 @@ func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 	}
 	t.Cleanup(func() { n.Close() })
 	config := isolatedTestListenConfig(false)
+	// Go listens with MPTCP where the kernel has it. Such a listener cannot join
+	// a SOCKMAP, which would silently select TCX instead of the netkit hook.
+	config.SetMultipathTCP(false)
 	var tcp net.Listener
 	var listener *net.UDPConn
 	var port int
@@ -153,6 +156,9 @@ func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 		shared, d.delivery.deliverySelection.Selected, d.delivery.hookSelection.Selected, d.delivery.udpLookupMode)
 	if expected := os.Getenv("SING_EBPF_TEST_DELIVERY_LINK"); expected != "" && d.delivery.deliverySelection.Selected != expected {
 		t.Fatalf("delivery link %s, want %s", d.delivery.deliverySelection.Selected, expected)
+	}
+	if expected := os.Getenv("SING_EBPF_TEST_DELIVERY_HOOK"); expected != "" && rawTCBackend(backend).PrivateLookupReady() && d.delivery.hookSelection.Selected != expected {
+		t.Fatalf("delivery hook %+v, want %s", d.delivery.hookSelection, expected)
 	}
 	if err = backend.Enable(); err != nil {
 		t.Fatal(err)
