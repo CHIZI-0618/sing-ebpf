@@ -4,6 +4,7 @@ package core
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -14,7 +15,8 @@ func TestCgroupObjectVariantMatrixIsCompleteAndUnique(t *testing.T) {
 	}
 	seenNames := make(map[string]struct{}, len(cgroupObjectVariants))
 	seenCombinations := make(map[[4]bool]struct{}, len(cgroupObjectVariants))
-	generationSource, err := os.ReadFile("../../generate.go")
+	repositoryRoot := cgroupObjectTestRepositoryRoot(t)
+	generationSource, err := os.ReadFile(filepath.Join(repositoryRoot, "generate.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +28,7 @@ func TestCgroupObjectVariantMatrixIsCompleteAndUnique(t *testing.T) {
 			t.Fatalf("duplicate cgroup object name %q", variant.name)
 		}
 		seenNames[variant.name] = struct{}{}
-		if _, err = os.Stat("../../native/" + variant.name + ".bpf.c"); err != nil {
+		if _, err = os.Stat(filepath.Join(repositoryRoot, "native", variant.name+".bpf.c")); err != nil {
 			t.Errorf("source for object %q is missing: %v", variant.name, err)
 		}
 		if !strings.Contains(string(generationSource), "-output-stem "+variant.name+" ") {
@@ -60,5 +62,26 @@ func TestCgroupObjectVariantMatrixIsCompleteAndUnique(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func cgroupObjectTestRepositoryRoot(t *testing.T) string {
+	t.Helper()
+
+	directory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err = os.Stat(filepath.Join(directory, "generate.go")); err == nil {
+			if _, err = os.Stat(filepath.Join(directory, "native")); err == nil {
+				return directory
+			}
+		}
+		parent := filepath.Dir(directory)
+		if parent == directory {
+			t.Fatal("could not locate sing-ebpf repository root")
+		}
+		directory = parent
 	}
 }
