@@ -31,6 +31,7 @@ func (s *tcAssignmentStore) reset() {
 func (s *tcReturnStore) reset() {
 	s.references = nil
 	s.tcReleaseQueue = tcReleaseQueue[tcReleasedReturn]{}
+	s.consumeMode.Store(mapLookupAndDeleteUnknown)
 	s.sweepRemoved = 0
 	s.sweepScratch = mapScanScratch[tcAssignKey, tcReturnValue]{}
 	s.fragmentScratch = mapScanScratch[tcAssignKey, tcReturnValue]{}

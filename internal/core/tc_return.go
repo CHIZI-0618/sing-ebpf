@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -59,6 +60,7 @@ type tcReturnStore struct {
 	access     sync.Mutex
 	references map[tcReturnReference]uint32
 	tcReleaseQueue[tcReleasedReturn]
+	consumeMode     atomic.Int32
 	sweepRemoved    uint32
 	sweepScratch    mapScanScratch[tcAssignKey, tcReturnValue]
 	fragmentScratch mapScanScratch[tcAssignKey, tcReturnValue]
@@ -352,6 +354,26 @@ func (b *TCBackend) deleteIdleReturnRoute(returnMap *CiliumEBPF.Map, key tcAssig
 		return false, TCFlowSweepFailureLookup, err
 	}
 	if current != expected {
+		return false, "", nil
+	}
+	// Take the record out in one step where the kernel can, and put it back if
+	// a packet used it after it was read. Marking it retiring first, as below,
+	// leaves a moment in which the packet's stamp is overwritten and its flow
+	// loses the route it was about to pin.
+	var taken tcReturnValue
+	consumed, err := consumeMapElement(&b.flowStore.returns.consumeMode, returnMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&taken))
+	if errors.Is(err, unix.ENOENT) {
+		return false, "", nil
+	} else if err != nil {
+		return false, TCFlowSweepFailureDelete, err
+	}
+	if consumed {
+		if taken == expected {
+			return true, "", nil
+		}
+		if err = updateMapWithFlags(returnMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&taken), bpfNoExist); err != nil && !errors.Is(err, unix.EEXIST) {
+			return false, TCFlowSweepFailureDelete, err
+		}
 		return false, "", nil
 	}
 	current.NetworkGeneration |= tcReturnRetiring

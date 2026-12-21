@@ -91,7 +91,13 @@ func TestTCReturnRouteLifetimeIntegration(t *testing.T) {
 
 func TestTCReleasedReturnRouteReclaimIntegration(t *testing.T) {
 	requireEBPFIntegration(t, "verify released TC return routes are reclaimed after the release grace")
+	t.Run("atomic", func(t *testing.T) { testTCReleasedReturnRouteReclaim(t, mapLookupAndDeleteUnknown) })
+	t.Run("fenced", func(t *testing.T) { testTCReleasedReturnRouteReclaim(t, mapLookupAndDeleteUnsupported) })
+}
+
+func testTCReleasedReturnRouteReclaim(t *testing.T, mode int32) {
 	b := newTestAssignmentBackend(t)
+	b.flowStore.returns.consumeMode.Store(mode)
 	returnMap, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{Type: CiliumEBPF.Hash, KeySize: 44, ValueSize: uint32(unsafe.Sizeof(tcReturnValue{})), MaxEntries: 8})
 	if err != nil {
 		t.Fatal(err)
