@@ -242,9 +242,46 @@ func TestSelfBypassInstructionsRecordOwner(t *testing.T) {
 }
 
 func TestSelfBypassOwnerTGID(t *testing.T) {
+	if inNestedPIDNamespace() {
+		t.Skip("os.Getpid is not the kernel TGID in a nested PID namespace")
+	}
 	owner, err := selfBypassOwnerTGID()
 	if err != nil || owner != uint32(os.Getpid()) {
 		t.Fatalf("owner = %d, %v; want %d", owner, err, os.Getpid())
+	}
+}
+
+func TestResolveSelfBypassOwnerTGID(t *testing.T) {
+	unavailable := errors.New("unavailable")
+	for _, test := range []struct {
+		name      string
+		status    string
+		nested    bool
+		kernel    uint32
+		kernelErr error
+		want      uint32
+		wantErr   bool
+	}{
+		{name: "initial namespace", status: "Name:\tx\nNSpid:\t42\n", want: 42},
+		{name: "no NSpid", status: "Name:\tx\n", want: 7},
+		{name: "outer procfs without namespace link", status: "NSpid:\t900\t7\n", want: 900},
+		{name: "nested with own procfs", status: "NSpid:\t7\n", nested: true, kernel: 900, want: 900},
+		{name: "nested without BPF", status: "NSpid:\t7\n", nested: true, kernelErr: unavailable, wantErr: true},
+		{name: "nested without BPF or NSpid", nested: true, kernelErr: unavailable, wantErr: true},
+		{name: "nested with outer procfs without BPF", status: "NSpid:\t900\t7\n", nested: true, kernelErr: unavailable, want: 900},
+		{name: "invalid NSpid", status: "NSpid:\tx\n", wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			owner, err := resolveSelfBypassOwnerTGID(7, test.status, test.nested, func() (uint32, error) {
+				if !test.nested {
+					t.Fatal("probed the kernel outside a nested PID namespace")
+				}
+				return test.kernel, test.kernelErr
+			})
+			if (err != nil) != test.wantErr || owner != test.want {
+				t.Fatalf("owner = %d, %v; want %d, error %v", owner, err, test.want, test.wantErr)
+			}
+		})
 	}
 }
 
