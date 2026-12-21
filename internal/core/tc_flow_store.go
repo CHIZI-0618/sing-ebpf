@@ -27,6 +27,8 @@ func (s *tcAssignmentStore) reset() {
 
 func (s *tcReturnStore) reset() {
 	s.references = nil
+	s.released = nil
+	s.releasedHead = 0
 	s.sweepRemoved = 0
 	s.sweepScratch = mapScanScratch[tcAssignKey, tcReturnValue]{}
 	s.fragmentScratch = mapScanScratch[tcAssignKey, tcReturnValue]{}

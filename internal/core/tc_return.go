@@ -33,14 +33,79 @@ type tcReturnReference struct {
 	generation uint64
 }
 
+// tcReleasedReturnGrace is how long a route must stay quiet after its last
+// consumer released it before maintenance reclaims it. It covers the FIN/ACK
+// exchange and retransmissions of a closed local socket. Without it every
+// finished flow kept its record for the whole idle window, so short-lived
+// connections filled the map and new flows were refused.
+const tcReleasedReturnGrace = 2 * time.Second
+
+// tcReleasedReturnRetries bounds how often a released route that still sees
+// packets is checked again before it is left to the idle sweep.
+const tcReleasedReturnRetries = 3
+
+type tcReleasedReturn struct {
+	reference  tcReturnReference
+	releasedNS uint64
+	retries    uint8
+}
+
 // tcReturnStore owns tuple-preserving return routes, their consumer claims,
 // and the bounded cleanup cursors for return and fragment maps.
 type tcReturnStore struct {
 	access          sync.Mutex
 	references      map[tcReturnReference]uint32
+	released        []tcReleasedReturn // release order; entries from releasedHead on are pending
+	releasedHead    int
 	sweepRemoved    uint32
 	sweepScratch    mapScanScratch[tcAssignKey, tcReturnValue]
 	fragmentScratch mapScanScratch[tcAssignKey, tcReturnValue]
+}
+
+// queueReleasedLocked records a route whose last consumer is gone. The queue
+// holds at most limit entries; the oldest is dropped first and is still
+// reclaimed by the idle sweep.
+func (s *tcReturnStore) queueReleasedLocked(entry tcReleasedReturn, limit uint32) {
+	if limit == 0 {
+		return
+	}
+	if len(s.released)-s.releasedHead >= int(limit) {
+		s.released[s.releasedHead] = tcReleasedReturn{}
+		s.releasedHead++
+	}
+	if s.releasedHead > 0 && s.releasedHead*2 >= len(s.released) {
+		pending := copy(s.released, s.released[s.releasedHead:])
+		clear(s.released[pending:])
+		s.released = s.released[:pending]
+		s.releasedHead = 0
+	}
+	s.released = append(s.released, entry)
+}
+
+// nextDueReleasedLocked pops the oldest released route once its grace has
+// passed. An empty queue drops its backing array so a burst of short flows
+// does not keep the memory.
+func (s *tcReturnStore) nextDueReleasedLocked(now, grace uint64) (tcReleasedReturn, bool) {
+	if s.releasedHead == len(s.released) {
+		if cap(s.released) > 64 {
+			s.released = nil
+		} else {
+			s.released = s.released[:0]
+		}
+		s.releasedHead = 0
+		return tcReleasedReturn{}, false
+	}
+	entry := s.released[s.releasedHead]
+	if entry.releasedNS+grace > now {
+		return tcReleasedReturn{}, false
+	}
+	s.released[s.releasedHead] = tcReleasedReturn{}
+	s.releasedHead++
+	return entry, true
+}
+
+func (s *tcReturnStore) releasedDueLocked(now, grace uint64) bool {
+	return s.releasedHead < len(s.released) && s.released[s.releasedHead].releasedNS+grace <= now
 }
 
 // TCReturnHandle pins a tuple-preserving return route for one consumer. Every
@@ -163,13 +228,65 @@ func (b *TCBackend) ReleaseReturnRoute(handle TCReturnHandle) {
 	b.flowStore.returns.access.Lock()
 	defer b.flowStore.returns.access.Unlock()
 	ref := handle.reference
-	if count := b.flowStore.returns.references[ref]; count > 1 {
+	switch count := b.flowStore.returns.references[ref]; {
+	case count > 1:
 		b.flowStore.returns.references[ref] = count - 1
-	} else {
+	case count == 1:
 		delete(b.flowStore.returns.references, ref)
+		// Keep the kernel record through FIN/ACK and delayed UDP replies. The
+		// janitor reclaims it once it has been quiet for the release grace,
+		// never on last release.
+		b.flowStore.returns.queueReleasedLocked(tcReleasedReturn{reference: ref, releasedNS: monotonicNowNS()}, b.flowStore.assignment.capacity)
 	}
-	// Keep the kernel record through FIN/ACK and delayed UDP replies. The
-	// janitor reclaims it only after the activity grace, never on last release.
+}
+
+// reclaimReleasedReturnRoutesLocked removes routes whose consumers are gone
+// and that saw no packet during the release grace. It reports whether due
+// entries remain after the budget. Caller holds b.access.
+func (b *TCBackend) reclaimReleasedReturnRoutesLocked(returnMap *CiliumEBPF.Map, now uint64, budget uint32, result *TCFlowSweepResult) (bool, string, error) {
+	grace := uint64(tcReleasedReturnGrace)
+	store := &b.flowStore.returns
+	for processed := uint32(0); ; processed++ {
+		store.access.Lock()
+		if processed >= budget {
+			due := store.releasedDueLocked(now, grace)
+			store.access.Unlock()
+			return due, "", nil
+		}
+		entry, ok := store.nextDueReleasedLocked(now, grace)
+		store.access.Unlock()
+		if !ok {
+			return false, "", nil
+		}
+		var current tcReturnValue
+		if err := returnMap.Lookup(&entry.reference.key, &current); errors.Is(err, unix.ENOENT) {
+			continue
+		} else if err != nil {
+			return false, TCFlowSweepFailureLookup, err
+		}
+		if current.Generation != entry.reference.generation || current.LastSeenNS == 0 {
+			continue
+		}
+		if now > grace && current.LastSeenNS > now-grace {
+			// Packets still arrive after the last release. Look again once the
+			// route has been quiet for the grace; the idle sweep is the backstop.
+			if entry.retries < tcReleasedReturnRetries {
+				entry.retries++
+				entry.releasedNS = current.LastSeenNS
+				store.access.Lock()
+				store.queueReleasedLocked(entry, b.flowStore.assignment.capacity)
+				store.access.Unlock()
+			}
+			continue
+		}
+		removed, failure, err := b.deleteIdleReturnRoute(returnMap, entry.reference.key, current)
+		if err != nil {
+			return false, failure, err
+		}
+		if removed {
+			result.ReturnRemoved++
+		}
+	}
 }
 
 // Caller holds b.access. The reference lock serializes acquisition with idle
@@ -183,6 +300,22 @@ func (b *TCBackend) sweepReturnRoutesLocked(maxIdle time.Duration, budget uint32
 	}
 	now := monotonicNowNS()
 	staleBefore := now - min(now, uint64(maxIdle))
+	// Released routes are reclaimed first and outside the scan's usage
+	// estimate. Counting them there could hide pressure, so the estimate stays
+	// conservative and the next complete scan corrects it.
+	releasesPending, failure, err := b.reclaimReleasedReturnRoutesLocked(returnMap, now, max(budget, 1)*8, result)
+	if err != nil {
+		result.Failure = failure
+		return err
+	}
+	b.flowStore.returns.access.Lock()
+	result.ReleasedPending = uint32(len(b.flowStore.returns.released) - b.flowStore.returns.releasedHead)
+	if result.ReleasedPending != 0 && !releasesPending {
+		if due := b.flowStore.returns.released[b.flowStore.returns.releasedHead].releasedNS + uint64(tcReleasedReturnGrace); due > now {
+			result.ReleasedDue = time.Duration(due - now)
+		}
+	}
+	b.flowStore.returns.access.Unlock()
 	type candidate struct {
 		key   tcAssignKey
 		value tcReturnValue
@@ -202,7 +335,7 @@ func (b *TCBackend) sweepReturnRoutesLocked(maxIdle time.Duration, budget uint32
 	if scan.Restarted {
 		b.flowStore.returns.sweepRemoved = 0
 	}
-	result.Complete = result.Complete && scan.Complete
+	result.Complete = result.Complete && scan.Complete && !releasesPending
 	for _, entry := range candidates {
 		// Acquisition is serialized only with this candidate's recheck/delete,
 		// not with the entire map traversal.

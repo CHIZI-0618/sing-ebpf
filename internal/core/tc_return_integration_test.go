@@ -88,3 +88,82 @@ func TestTCReturnRouteLifetimeIntegration(t *testing.T) {
 	}
 	current.Release()
 }
+
+func TestTCReleasedReturnRouteReclaimIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "verify released TC return routes are reclaimed after the release grace")
+	b := newTestAssignmentBackend(t)
+	returnMap, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{Type: CiliumEBPF.Hash, KeySize: 44, ValueSize: uint32(unsafe.Sizeof(tcReturnValue{})), MaxEntries: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer returnMap.Close()
+	b.runtime.maps["tc_return"] = returnMap
+	b.flowStore.assignment.capacity = 8
+	destination := netip.MustParseAddrPort("203.0.113.10:443")
+	now := monotonicNowNS()
+	quiet := now - uint64(10*time.Second)
+	put := func(port uint16, lastSeen, generation uint64) (netip.AddrPort, tcAssignKey) {
+		source := netip.AddrPortFrom(netip.MustParseAddr("192.0.2.2"), port)
+		key, _ := makeTCAssignKey(ProtocolTCP, destination, source, 0)
+		if err := returnMap.Put(key, tcReturnValue{LastSeenNS: lastSeen, Generation: generation, InterfaceIndex: 7, Flags: 1, NetworkGeneration: b.control.NetworkGeneration}); err != nil {
+			t.Fatal(err)
+		}
+		return source, key
+	}
+	acquire := func(source netip.AddrPort) TCReturnHandle {
+		handle, err := b.AcquireReturnRoute(ProtocolTCP, source, destination)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return handle
+	}
+	closedSource, closedKey := put(41000, quiet, 1)
+	activeSource, activeKey := put(41001, now, 2)
+	pinnedSource, pinnedKey := put(41002, quiet, 3)
+	reusedSource, reusedKey := put(41003, quiet, 4)
+
+	acquire(closedSource).Release()
+	acquire(activeSource).Release()
+	acquire(pinnedSource).Release()
+	pinned := acquire(pinnedSource)
+	acquire(reusedSource).Release()
+	// The tuple is reused by a new flow before maintenance runs.
+	put(41003, quiet, 5)
+
+	sweep := func() TCFlowSweepResult {
+		t.Helper()
+		result := TCFlowSweepResult{Complete: true, UsageKnown: true}
+		if err := b.sweepReturnRoutesLocked(time.Hour, 16, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if result := sweep(); result.ReturnRemoved != 0 {
+		t.Fatalf("routes removed before the release grace: %+v", result)
+	}
+	// Move every release past the grace instead of sleeping.
+	b.flowStore.returns.access.Lock()
+	for index := b.flowStore.returns.releasedHead; index < len(b.flowStore.returns.released); index++ {
+		b.flowStore.returns.released[index].releasedNS -= uint64(tcReleasedReturnGrace)
+	}
+	b.flowStore.returns.access.Unlock()
+	if result := sweep(); result.ReturnRemoved != 1 {
+		t.Fatalf("released sweep removed %d routes, want only the quiet released one: %+v", result.ReturnRemoved, result)
+	}
+	var value tcReturnValue
+	if err = returnMap.Lookup(closedKey, &value); !errors.Is(err, unix.ENOENT) {
+		t.Fatalf("quiet released route kept: %v", err)
+	}
+	for name, key := range map[string]tcAssignKey{"active": activeKey, "pinned": pinnedKey, "reused": reusedKey} {
+		if err = returnMap.Lookup(key, &value); err != nil {
+			t.Fatalf("%s route removed: %v", name, err)
+		}
+	}
+	b.flowStore.returns.access.Lock()
+	requeued := len(b.flowStore.returns.released) - b.flowStore.returns.releasedHead
+	b.flowStore.returns.access.Unlock()
+	if requeued != 1 {
+		t.Fatalf("active released route queued %d times, want 1", requeued)
+	}
+	pinned.Release()
+}
