@@ -161,6 +161,10 @@ port equal to the listener port from colliding with listener lookup.
 The namespace is caller-owned and must outlive the runtime and its sockets.
 No named namespace mount, holder process or host NAT change is needed. A
 namespace is mandatory; there is no silent host-listener fallback.
+The namespace keeps no TIME_WAIT state (`tcp_max_tw_buckets=0`): its
+transparent listeners close first whenever the remote server does, and a
+client reusing such a tuple would otherwise have its SYN assigned to a
+TIME_WAIT socket the kernel cannot hand to a listener on another port.
 
 The delivery transaction first attempts L2 netkit, available upstream since
 Linux 6.7 with `CONFIG_NETKIT`. A rejected create or subsequent setup operation
