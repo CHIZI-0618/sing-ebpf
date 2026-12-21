@@ -22,6 +22,7 @@ import (
 	"time"
 
 	commonEBPF "github.com/CHIZI-0618/sing-ebpf"
+	CiliumEBPF "github.com/cilium/ebpf"
 	"github.com/sagernet/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
@@ -150,6 +151,9 @@ func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 	}
 	t.Logf("shared=%v delivery_link=%s hook=%s udp_mode=%s",
 		shared, d.delivery.deliverySelection.Selected, d.delivery.hookSelection.Selected, d.delivery.udpLookupMode)
+	if expected := os.Getenv("SING_EBPF_TEST_DELIVERY_LINK"); expected != "" && d.delivery.deliverySelection.Selected != expected {
+		t.Fatalf("delivery link %s, want %s", d.delivery.deliverySelection.Selected, expected)
+	}
 	if err = backend.Enable(); err != nil {
 		t.Fatal(err)
 	}
@@ -769,4 +773,101 @@ func TestTCIsolatedTCPThroughputIntegration(t *testing.T) {
 		connections, float64(uploaded.Load())/seconds/(1<<20), float64(downloaded.Load())/seconds/(1<<20),
 		float64(cpu)/1e6/(float64(max(total, 1))/(1<<30)))
 	logBPFProgramStats(t)
+}
+
+// TestTCIsolatedUDPUnpublishedDatagramIntegration sends the first datagram of a
+// flow whose record another datagram of the same socket is publishing, or that
+// userspace is retiring. Either claim keeps the datagram from publishing a
+// record itself, and it has to reach the listener all the same. Holding the
+// claim makes the race of a burst of first datagrams certain.
+func TestTCIsolatedUDPUnpublishedDatagramIntegration(t *testing.T) {
+	const publish, retire = 1, 2
+	for _, test := range []struct {
+		name  string
+		state uint32
+	}{{"publishing", publish}, {"retiring", retire}} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := setupUDPStress(t, false)
+			claims := newestMapNamed(t, "sb_tc_claim")
+			var client *net.UDPConn
+			if err := fixture.clientDo(func() (err error) {
+				client, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2)})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			var cookie uint64
+			raw, _ := client.SyscallConn()
+			var cookieErr error
+			_ = raw.Control(func(fd uintptr) {
+				cookie, cookieErr = unix.GetsockoptUint64(int(fd), unix.SOL_SOCKET, unix.SO_COOKIE)
+			})
+			if cookieErr != nil {
+				t.Fatal(cookieErr)
+			}
+			key := struct {
+				Family, Protocol                      uint8
+				SourcePort, DestinationPort, Reserved uint16
+				InterfaceIndex                        uint32
+				SourceAddress, DestinationAddress     [16]byte
+			}{
+				Family: unix.AF_INET, Protocol: unix.IPPROTO_UDP,
+				SourcePort:      uint16(client.LocalAddr().(*net.UDPAddr).Port),
+				DestinationPort: fixture.endpoint.Port(),
+			}
+			copy(key.SourceAddress[:], []byte{192, 0, 2, 2})
+			copy(key.DestinationAddress[:], fixture.endpoint.Addr().AsSlice())
+			claim := struct {
+				SocketCookie, Generation uint64
+				State, Reserved          uint32
+			}{SocketCookie: cookie, Generation: 1, State: test.state}
+			if err := claims.Put(key, claim); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.WriteToUDPAddrPort([]byte("first"), fixture.endpoint); err != nil {
+				t.Fatal(err)
+			}
+			buffer := make([]byte, 16)
+			_ = fixture.listener.SetReadDeadline(time.Now().Add(time.Second))
+			count, err := fixture.listener.Read(buffer)
+			if err != nil || string(buffer[:count]) != "first" {
+				t.Fatalf("the datagram did not reach the listener: %q err=%v", buffer[:count], err)
+			}
+			// It arrived without a record: the claim was in the way as intended.
+			if _, err = fixture.backend.LookupAssignment(commonEBPF.ProtocolUDP, client.LocalAddr().(*net.UDPAddr).AddrPort(), fixture.endpoint, 0, false); !errors.Is(err, commonEBPF.ErrTCAssignmentNotFound) {
+				t.Fatalf("the claim did not hold the record back: %v", err)
+			}
+		})
+	}
+}
+
+// newestMapNamed opens the most recently created BPF map called name.
+func newestMapNamed(t *testing.T, name string) *CiliumEBPF.Map {
+	t.Helper()
+	var newest CiliumEBPF.MapID
+	for id := CiliumEBPF.MapID(0); ; {
+		next, err := CiliumEBPF.MapGetNextID(id)
+		if err != nil {
+			break
+		}
+		id = next
+		candidate, err := CiliumEBPF.NewMapFromID(id)
+		if err != nil {
+			continue
+		}
+		if info, err := candidate.Info(); err == nil && info.Name == name {
+			newest = id
+		}
+		candidate.Close()
+	}
+	if newest == 0 {
+		t.Fatalf("no BPF map named %s", name)
+	}
+	found, err := CiliumEBPF.NewMapFromID(newest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { found.Close() })
+	return found
 }
