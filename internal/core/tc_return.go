@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unsafe"
 
 	CiliumEBPF "github.com/cilium/ebpf"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -50,62 +52,18 @@ type tcReleasedReturn struct {
 	retries    uint8
 }
 
+func (r tcReleasedReturn) releasedAt() uint64 { return r.releasedNS }
+
 // tcReturnStore owns tuple-preserving return routes, their consumer claims,
 // and the bounded cleanup cursors for return and fragment maps.
 type tcReturnStore struct {
-	access          sync.Mutex
-	references      map[tcReturnReference]uint32
-	released        []tcReleasedReturn // release order; entries from releasedHead on are pending
-	releasedHead    int
+	access     sync.Mutex
+	references map[tcReturnReference]uint32
+	tcReleaseQueue[tcReleasedReturn]
+	consumeMode     atomic.Int32
 	sweepRemoved    uint32
 	sweepScratch    mapScanScratch[tcAssignKey, tcReturnValue]
 	fragmentScratch mapScanScratch[tcAssignKey, tcReturnValue]
-}
-
-// queueReleasedLocked records a route whose last consumer is gone. The queue
-// holds at most limit entries; the oldest is dropped first and is still
-// reclaimed by the idle sweep.
-func (s *tcReturnStore) queueReleasedLocked(entry tcReleasedReturn, limit uint32) {
-	if limit == 0 {
-		return
-	}
-	if len(s.released)-s.releasedHead >= int(limit) {
-		s.released[s.releasedHead] = tcReleasedReturn{}
-		s.releasedHead++
-	}
-	if s.releasedHead > 0 && s.releasedHead*2 >= len(s.released) {
-		pending := copy(s.released, s.released[s.releasedHead:])
-		clear(s.released[pending:])
-		s.released = s.released[:pending]
-		s.releasedHead = 0
-	}
-	s.released = append(s.released, entry)
-}
-
-// nextDueReleasedLocked pops the oldest released route once its grace has
-// passed. An empty queue drops its backing array so a burst of short flows
-// does not keep the memory.
-func (s *tcReturnStore) nextDueReleasedLocked(now, grace uint64) (tcReleasedReturn, bool) {
-	if s.releasedHead == len(s.released) {
-		if cap(s.released) > 64 {
-			s.released = nil
-		} else {
-			s.released = s.released[:0]
-		}
-		s.releasedHead = 0
-		return tcReleasedReturn{}, false
-	}
-	entry := s.released[s.releasedHead]
-	if entry.releasedNS+grace > now {
-		return tcReleasedReturn{}, false
-	}
-	s.released[s.releasedHead] = tcReleasedReturn{}
-	s.releasedHead++
-	return entry, true
-}
-
-func (s *tcReturnStore) releasedDueLocked(now, grace uint64) bool {
-	return s.releasedHead < len(s.released) && s.released[s.releasedHead].releasedNS+grace <= now
 }
 
 // TCReturnHandle pins a tuple-preserving return route for one consumer. Every
@@ -148,7 +106,7 @@ func (b *TCBackend) AcquireReturnRoute(protocol uint8, source, destination netip
 	b.flowStore.returns.access.Lock()
 	defer b.flowStore.returns.access.Unlock()
 	var value tcReturnValue
-	if err = b.runtime.maps["tc_return"].Lookup(&key, &value); err != nil {
+	if err = lookupMap(b.runtime.maps["tc_return"].FD(), unsafe.Pointer(&key), unsafe.Pointer(&value)); err != nil {
 		return TCReturnHandle{}, err
 	}
 	if value.Generation == 0 {
@@ -191,7 +149,7 @@ func (b *TCBackend) AcquireReplyRoute(original TCReturnHandle, source netip.Addr
 	}
 	returnMap := b.runtime.maps["tc_return"]
 	var value tcReturnValue
-	if err = returnMap.Lookup(&ref.key, &value); err != nil {
+	if err = lookupMap(returnMap.FD(), unsafe.Pointer(&ref.key), unsafe.Pointer(&value)); err != nil {
 		return TCReturnHandle{}, err
 	}
 	if value.Generation != ref.generation {
@@ -205,11 +163,11 @@ func (b *TCBackend) AcquireReplyRoute(original TCReturnHandle, source netip.Addr
 	}
 	value.LastSeenNS = monotonicNowNS()
 	value.Generation = value.LastSeenNS
-	if err = returnMap.Update(&key, &value, CiliumEBPF.UpdateNoExist); err != nil && !errors.Is(err, unix.EEXIST) {
+	if err = updateMapWithFlags(returnMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&value), bpfNoExist); err != nil && !errors.Is(err, unix.EEXIST) {
 		return TCReturnHandle{}, err
 	}
 	var current tcReturnValue
-	if err = returnMap.Lookup(&key, &current); err != nil {
+	if err = lookupMap(returnMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&current)); err != nil {
 		return TCReturnHandle{}, err
 	}
 	if current.NetworkGeneration&tcReturnRetiring != 0 {
@@ -243,8 +201,7 @@ func (b *TCBackend) ReleaseReturnRoute(handle TCReturnHandle) {
 // reclaimReleasedReturnRoutesLocked removes routes whose consumers are gone
 // and that saw no packet during the release grace. It reports whether due
 // entries remain after the budget. Caller holds b.access.
-func (b *TCBackend) reclaimReleasedReturnRoutesLocked(returnMap *CiliumEBPF.Map, now uint64, budget uint32, result *TCFlowSweepResult) (bool, string, error) {
-	grace := uint64(tcReleasedReturnGrace)
+func (b *TCBackend) reclaimReleasedReturnRoutesLocked(returnMap *CiliumEBPF.Map, now, grace uint64, budget uint32, result *TCFlowSweepResult) (bool, string, error) {
 	store := &b.flowStore.returns
 	for processed := uint32(0); ; processed++ {
 		store.access.Lock()
@@ -259,7 +216,7 @@ func (b *TCBackend) reclaimReleasedReturnRoutesLocked(returnMap *CiliumEBPF.Map,
 			return false, "", nil
 		}
 		var current tcReturnValue
-		if err := returnMap.Lookup(&entry.reference.key, &current); errors.Is(err, unix.ENOENT) {
+		if err := lookupMap(returnMap.FD(), unsafe.Pointer(&entry.reference.key), unsafe.Pointer(&current)); errors.Is(err, unix.ENOENT) {
 			continue
 		} else if err != nil {
 			return false, TCFlowSweepFailureLookup, err
@@ -291,7 +248,7 @@ func (b *TCBackend) reclaimReleasedReturnRoutesLocked(returnMap *CiliumEBPF.Map,
 
 // Caller holds b.access. The reference lock serializes acquisition with idle
 // cleanup, so a live consumer cannot lose its route to a maintenance pass.
-func (b *TCBackend) sweepReturnRoutesLocked(maxIdle time.Duration, budget uint32, result *TCFlowSweepResult) error {
+func (b *TCBackend) sweepReturnRoutesLocked(maxIdle, grace time.Duration, budget uint32, result *TCFlowSweepResult) error {
 	result.FailureMap = "sb_tc_return"
 	returnMap := b.runtime.maps["tc_return"]
 	if returnMap == nil {
@@ -303,18 +260,13 @@ func (b *TCBackend) sweepReturnRoutesLocked(maxIdle time.Duration, budget uint32
 	// Released routes are reclaimed first and outside the scan's usage
 	// estimate. Counting them there could hide pressure, so the estimate stays
 	// conservative and the next complete scan corrects it.
-	releasesPending, failure, err := b.reclaimReleasedReturnRoutesLocked(returnMap, now, max(budget, 1)*8, result)
+	releasesPending, failure, err := b.reclaimReleasedReturnRoutesLocked(returnMap, now, uint64(grace), max(budget, 1)*8, result)
 	if err != nil {
 		result.Failure = failure
 		return err
 	}
 	b.flowStore.returns.access.Lock()
-	result.ReleasedPending = uint32(len(b.flowStore.returns.released) - b.flowStore.returns.releasedHead)
-	if result.ReleasedPending != 0 && !releasesPending {
-		if due := b.flowStore.returns.released[b.flowStore.returns.releasedHead].releasedNS + uint64(tcReleasedReturnGrace); due > now {
-			result.ReleasedDue = time.Duration(due - now)
-		}
-	}
+	result.recordReleased(b.flowStore.returns.pendingLocked(), b.flowStore.returns.oldestDueLocked(now, uint64(grace)))
 	b.flowStore.returns.access.Unlock()
 	type candidate struct {
 		key   tcAssignKey
@@ -396,7 +348,7 @@ func (b *TCBackend) deleteIdleReturnRoute(returnMap *CiliumEBPF.Map, key tcAssig
 		return false, "", nil
 	}
 	var current tcReturnValue
-	if err := returnMap.Lookup(&key, &current); errors.Is(err, unix.ENOENT) {
+	if err := lookupMap(returnMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&current)); errors.Is(err, unix.ENOENT) {
 		return false, "", nil
 	} else if err != nil {
 		return false, TCFlowSweepFailureLookup, err
@@ -404,12 +356,32 @@ func (b *TCBackend) deleteIdleReturnRoute(returnMap *CiliumEBPF.Map, key tcAssig
 	if current != expected {
 		return false, "", nil
 	}
+	// Take the record out in one step where the kernel can, and put it back if
+	// a packet used it after it was read. Marking it retiring first, as below,
+	// leaves a moment in which the packet's stamp is overwritten and its flow
+	// loses the route it was about to pin.
+	var taken tcReturnValue
+	consumed, err := consumeMapElement(&b.flowStore.returns.consumeMode, returnMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&taken))
+	if errors.Is(err, unix.ENOENT) {
+		return false, "", nil
+	} else if err != nil {
+		return false, TCFlowSweepFailureDelete, err
+	}
+	if consumed {
+		if taken == expected {
+			return true, "", nil
+		}
+		if err = updateMapWithFlags(returnMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&taken), bpfNoExist); err != nil && !errors.Is(err, unix.EEXIST) {
+			return false, TCFlowSweepFailureDelete, err
+		}
+		return false, "", nil
+	}
 	current.NetworkGeneration |= tcReturnRetiring
-	if err := returnMap.Update(&key, &current, CiliumEBPF.UpdateAny); err != nil {
+	if err := updateMap(returnMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&current)); err != nil {
 		return false, TCFlowSweepFailureLookup, err
 	}
 	var fenced tcReturnValue
-	if err := returnMap.Lookup(&key, &fenced); err != nil {
+	if err := lookupMap(returnMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&fenced)); err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return false, "", nil
 		}
@@ -418,7 +390,7 @@ func (b *TCBackend) deleteIdleReturnRoute(returnMap *CiliumEBPF.Map, key tcAssig
 	if !sameTCReturnRoute(fenced, expected) || fenced.NetworkGeneration&tcReturnRetiring == 0 {
 		return false, "", nil
 	}
-	if err := returnMap.Delete(&key); errors.Is(err, unix.ENOENT) {
+	if err := deleteMap(returnMap.FD(), unsafe.Pointer(&key)); errors.Is(err, unix.ENOENT) {
 		return false, "", nil
 	} else if err != nil {
 		return false, TCFlowSweepFailureDelete, err

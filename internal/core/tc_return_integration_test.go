@@ -54,7 +54,7 @@ func TestTCReturnRouteLifetimeIntegration(t *testing.T) {
 		t.Fatal("full HASH admitted an extra route")
 	}
 	result := TCFlowSweepResult{Complete: true, UsageKnown: true}
-	if err = b.sweepReturnRoutesLocked(time.Nanosecond, 16, &result); err != nil {
+	if err = b.sweepReturnRoutesLocked(time.Nanosecond, tcReleasedReturnGrace, 16, &result); err != nil {
 		t.Fatal(err)
 	}
 	if result.ReturnRemoved != 0 || result.ReturnUsage.Entries != 2 || !result.Pressure {
@@ -63,7 +63,7 @@ func TestTCReturnRouteLifetimeIntegration(t *testing.T) {
 	second.Release()
 	alias.Release()
 	result = TCFlowSweepResult{Complete: true, UsageKnown: true}
-	if err = b.sweepReturnRoutesLocked(time.Nanosecond, 16, &result); err != nil {
+	if err = b.sweepReturnRoutesLocked(time.Nanosecond, tcReleasedReturnGrace, 16, &result); err != nil {
 		t.Fatal(err)
 	}
 	if result.ReturnRemoved != 2 {
@@ -91,7 +91,13 @@ func TestTCReturnRouteLifetimeIntegration(t *testing.T) {
 
 func TestTCReleasedReturnRouteReclaimIntegration(t *testing.T) {
 	requireEBPFIntegration(t, "verify released TC return routes are reclaimed after the release grace")
+	t.Run("atomic", func(t *testing.T) { testTCReleasedReturnRouteReclaim(t, mapLookupAndDeleteUnknown) })
+	t.Run("fenced", func(t *testing.T) { testTCReleasedReturnRouteReclaim(t, mapLookupAndDeleteUnsupported) })
+}
+
+func testTCReleasedReturnRouteReclaim(t *testing.T, mode int32) {
 	b := newTestAssignmentBackend(t)
+	b.flowStore.returns.consumeMode.Store(mode)
 	returnMap, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{Type: CiliumEBPF.Hash, KeySize: 44, ValueSize: uint32(unsafe.Sizeof(tcReturnValue{})), MaxEntries: 8})
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +146,7 @@ func TestTCReleasedReturnRouteReclaimIntegration(t *testing.T) {
 	sweep := func() TCFlowSweepResult {
 		t.Helper()
 		result := TCFlowSweepResult{Complete: true, UsageKnown: true}
-		if err := b.sweepReturnRoutesLocked(time.Hour, 16, &result); err != nil {
+		if err := b.sweepReturnRoutesLocked(time.Hour, tcReleasedReturnGrace, 16, &result); err != nil {
 			t.Fatal(err)
 		}
 		return result

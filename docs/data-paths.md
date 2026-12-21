@@ -241,7 +241,13 @@ concurrent publication and network-generation changes have separate tests.
 Closing a consumer session releases its UDP assignment instead of deleting
 it. The record stays readable for datagrams delivered before the close, and
 its release mark makes the next packet of the tuple republish it under a new
-generation; maintenance reclaims a record that stays released for two seconds.
+generation; maintenance reclaims a record that stays released for two seconds,
+or for 1.25 once a quarter of the map waits for that. Released records queue in
+release order, so short flows are reclaimed as fast as they end and not only
+when the bounded map scan reaches them. Where the kernel has an atomic lookup
+and delete for hash maps (5.14), a record is taken out and put back if a packet
+used or replaced it meanwhile; older kernels fence it with a claim first. A
+consumer looking up a record waits briefly for one still being published.
 A deletion at close lost a reopening session's first datagram, and the
 kernel's one-second activity coalescing cannot reveal such a packet to a
 delayed delete. Packets that find a userspace retirement claim, a sibling CPU
