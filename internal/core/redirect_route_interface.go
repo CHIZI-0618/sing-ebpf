@@ -23,6 +23,15 @@ import (
 // rather than one replacing another.
 const localRouteInterfacePriorityBase = 0x53000000
 
+// localInterfaceRoutePriority is the priority of a prefix's route on an
+// interface. The one on loopback comes first.
+func localInterfaceRoutePriority(linkIndex, loopbackIndex int) uint32 {
+	if linkIndex == loopbackIndex {
+		return 0
+	}
+	return localRouteInterfacePriorityBase + uint32(linkIndex)
+}
+
 // maxRedirectInterfaceRoutes bounds how many interfaces get a route for each
 // prefix. A phone or a home router has a handful of interfaces with addresses;
 // a PPPoE concentrator or a container host has hundreds or thousands, nearly
@@ -183,7 +192,7 @@ func desiredLocalInterfaceRoutes(
 				prefix:    prefix,
 				linkIndex: linkIndex,
 				source:    source,
-				priority:  localRouteInterfacePriorityBase + uint32(linkIndex),
+				priority:  localInterfaceRoutePriority(linkIndex, loopbackIndex),
 			}
 		}
 	}
@@ -332,7 +341,10 @@ func listLocalInterfaceRoutes(prefixes []netip.Prefix) (map[localInterfaceRouteK
 				}
 			},
 			func(route routeEntry) bool {
-				if route.routeType == unix.RTN_LOCAL && slices.Contains(prefixes, route.destination) {
+				// The priority names the interface, so a route of another
+				// program with the same protocol is not taken for one of ours.
+				if route.routeType == unix.RTN_LOCAL && slices.Contains(prefixes, route.destination) &&
+					(route.priority == 0 || route.priority == localRouteInterfacePriorityBase+uint32(route.linkIndex)) {
 					current[localInterfaceRouteKey{prefix: route.destination, linkIndex: route.linkIndex}] = localInterfaceRoute{
 						prefix:    route.destination,
 						linkIndex: route.linkIndex,

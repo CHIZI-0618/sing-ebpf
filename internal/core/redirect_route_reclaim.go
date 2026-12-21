@@ -32,8 +32,8 @@ func redirectRouteUserName(prefix netip.Prefix) func(slot int) string {
 //
 // Routes of a prefix are shared by every set using it, and a set that starts
 // adopts the routes it finds, so a prefix is reclaimed only while none of its
-// user slots is held. Local routes without the redirect route protocols belong
-// to someone else and are left alone.
+// user slots is held. Local routes that do not look exactly like the ones this
+// package installs belong to someone else and are left alone.
 func ReclaimRedirectRoutes() error {
 	mutex, err := ownership.AcquireInstanceMutex(redirectRouteMutex, ownership.DefaultInstanceMutexTimeout)
 	if err != nil {
@@ -68,9 +68,39 @@ func reclaimRedirectPrefix(prefix netip.Prefix, routes []netlink.Route) error {
 	return E.Errors(err, ownership.CloseInstanceSlots(users))
 }
 
-// listRedirectRoutes returns the local-table routes that carry the redirect
-// route protocols, by prefix, whichever set installed them.
+// isRedirectRoute reports whether route has every property of a route this
+// package installs. The route protocols alone do not prove that: the kernel
+// hands them out to nobody, so another program may use the same numbers.
+func isRedirectRoute(route netlink.Route, loopbackIndex int) bool {
+	if route.Table != unix.RT_TABLE_LOCAL || route.Type != unix.RTN_LOCAL ||
+		route.Gw != nil || route.Via != nil || len(route.MultiPath) != 0 || route.Encap != nil {
+		return false
+	}
+	if _, valid := prefixFromIPNet(route.Dst); !valid {
+		return false
+	}
+	// The kernel reports no scope for IPv6 routes, and gives those without a
+	// metric its default one.
+	ipv4 := route.Dst.IP.To4() != nil
+	if ipv4 && route.Scope != netlink.Scope(unix.RT_SCOPE_HOST) {
+		return false
+	}
+	switch route.Protocol {
+	case loopbackRouteProtocol:
+		return route.LinkIndex == loopbackIndex && route.Src == nil && (!ipv4 || route.Priority == 0)
+	case localRouteProtocol:
+		return route.Src != nil && uint32(route.Priority) == localInterfaceRoutePriority(route.LinkIndex, loopbackIndex)
+	}
+	return false
+}
+
+// listRedirectRoutes returns the local-table routes this package installs, by
+// prefix, whichever set installed them.
 func listRedirectRoutes(families ...int) (map[netip.Prefix][]netlink.Route, error) {
+	loopback, err := netlink.LinkByName("lo")
+	if err != nil {
+		return nil, E.Cause(err, "find loopback interface")
+	}
 	routes := make(map[netip.Prefix][]netlink.Route)
 	for _, family := range families {
 		for _, protocol := range []netlink.RouteProtocol{loopbackRouteProtocol, localRouteProtocol} {
@@ -79,8 +109,8 @@ func listRedirectRoutes(families ...int) (map[netip.Prefix][]netlink.Route, erro
 				return nil, E.Cause(err, "list eBPF redirect routes")
 			}
 			for _, route := range familyRoutes {
-				prefix, loaded := prefixFromIPNet(route.Dst)
-				if route.Type == unix.RTN_LOCAL && loaded {
+				if isRedirectRoute(route, loopback.Attrs().Index) {
+					prefix, _ := prefixFromIPNet(route.Dst)
 					routes[prefix] = append(routes[prefix], route)
 				}
 			}

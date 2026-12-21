@@ -138,7 +138,8 @@ func ReclaimSharedRewriteLocalnet() error {
 func reclaimLocalnetRestore(route netlink.Route) error {
 	index, loaded := localnetRestoreInterfaceIndex(route)
 	if !loaded {
-		return deleteLocalnetRestore(route)
+		// Not a record: another program uses the same table and protocol.
+		return nil
 	}
 	link, err := netlink.LinkByIndex(index)
 	if err != nil {
