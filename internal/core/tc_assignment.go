@@ -78,6 +78,12 @@ type TCFlowSweepResult struct {
 	Missing          uint32
 	Superseded       uint32
 	InFlight         uint32
+	// ReleasedPending counts return routes whose consumers are gone and that
+	// wait for the release grace. ReleasedDue is how long until the oldest of
+	// them can be reclaimed, so a caller can run its next pass then instead of
+	// after a full cooldown. Zero with pending routes means due now.
+	ReleasedPending uint32
+	ReleasedDue     time.Duration
 }
 
 const (

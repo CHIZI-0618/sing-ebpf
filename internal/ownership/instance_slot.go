@@ -97,6 +97,37 @@ func AcquireInstanceSlotAt(name func(slot int) string, slot int) (*InstanceSlot,
 	return &InstanceSlot{connection: connection, index: slot}, nil
 }
 
+// AcquireDeadInstanceSlots binds every slot of a shared resource whose holder
+// has exited and returns them. Holding such a slot proves that the state its
+// last holder left under the slot's names is stale, and keeps a starting
+// instance from taking the slot until the caller has reclaimed that state and
+// released it. Slots held by live instances are skipped.
+func AcquireDeadInstanceSlots(name func(slot int) string) ([]*InstanceSlot, error) {
+	var slots []*InstanceSlot
+	for slot := range MaxInstanceSlots {
+		connection, err := bindAbstractSocket(name(slot))
+		if err == nil {
+			slots = append(slots, &InstanceSlot{connection: connection, index: slot})
+			continue
+		}
+		if !errors.Is(err, unix.EADDRINUSE) {
+			return nil, E.Errors(err, CloseInstanceSlots(slots))
+		}
+	}
+	return slots, nil
+}
+
+// CloseInstanceSlots releases slots.
+func CloseInstanceSlots(slots []*InstanceSlot) error {
+	var errs []error
+	for _, slot := range slots {
+		if err := slot.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return E.Errors(errs...)
+}
+
 // InstanceSlotName returns base for slot 0 and base/slot otherwise.
 func InstanceSlotName(base string, slot int) string {
 	if slot == 0 {

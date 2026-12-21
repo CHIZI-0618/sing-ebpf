@@ -702,6 +702,12 @@ func NewLocalRouteSet(prefixes []netip.Prefix) (*LocalRouteSet, error) {
 func DetectProcessCgroup2Path() (string, error) { return core.DetectProcessCgroup2Path() }
 func DetectCgroup2Root() (string, error)        { return core.DetectCgroup2Root() }
 
+// ReclaimRedirectRoutes removes the loopback and interface routes of redirect
+// prefixes that no live LocalRouteSet uses, left by owners that exited without
+// closing. Routes a live set uses or adopted, and local routes sing-ebpf did not
+// install, are never touched.
+func ReclaimRedirectRoutes() error { return core.ReclaimRedirectRoutes() }
+
 func ClassifyTCLinkFraming(encapsulation string, hardwareType int) TCLinkFraming {
 	return core.ClassifyTCLinkFraming(encapsulation, hardwareType)
 }
