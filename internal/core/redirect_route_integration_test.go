@@ -119,7 +119,7 @@ func TestLocalRouteSetAdoptsInterfaceRoutesLeftBehind(t *testing.T) {
 		source:    netip.MustParseAddr("fd00:5b::1"),
 		priority:  localRouteInterfacePriorityBase + uint32(uplink.Attrs().Index),
 	}
-	if err := replaceLocalInterfaceRoute(leftBehind); err != nil {
+	if err := installLocalInterfaceRoute(leftBehind, false); err != nil {
 		t.Fatalf("install a left-behind interface route: %v", err)
 	}
 

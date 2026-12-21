@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 
+	core "github.com/CHIZI-0618/sing-ebpf/internal/core"
 	"github.com/sagernet/netlink"
 	E "github.com/sagernet/sing/common/exceptions"
 	"golang.org/x/sys/unix"
@@ -50,9 +51,7 @@ func localnetRestoreInterfaceIndex(route netlink.Route) (int, bool) {
 }
 
 func listLocalnetRestores() ([]netlink.Route, error) {
-	routes, err := netlink.RouteListFiltered(unix.AF_INET,
-		&netlink.Route{Table: localnetRestoreTable, Protocol: localnetRestoreProtocol},
-		netlink.RT_FILTER_TABLE|netlink.RT_FILTER_PROTOCOL)
+	routes, err := core.ListRoutes(unix.AF_INET, localnetRestoreTable, localnetRestoreProtocol)
 	if err != nil {
 		return nil, E.Cause(err, "list route_localnet restore records")
 	}

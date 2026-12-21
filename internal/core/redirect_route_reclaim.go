@@ -74,11 +74,7 @@ func listRedirectRoutes(families ...int) (map[netip.Prefix][]netlink.Route, erro
 	routes := make(map[netip.Prefix][]netlink.Route)
 	for _, family := range families {
 		for _, protocol := range []netlink.RouteProtocol{loopbackRouteProtocol, localRouteProtocol} {
-			familyRoutes, err := netlink.RouteListFiltered(
-				family,
-				&netlink.Route{Table: unix.RT_TABLE_LOCAL, Protocol: protocol},
-				netlink.RT_FILTER_TABLE|netlink.RT_FILTER_PROTOCOL,
-			)
+			familyRoutes, err := ListRoutes(family, unix.RT_TABLE_LOCAL, protocol)
 			if err != nil {
 				return nil, E.Cause(err, "list eBPF redirect routes")
 			}
