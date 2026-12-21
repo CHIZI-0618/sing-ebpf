@@ -190,9 +190,9 @@ changing the delivered packet tuple.
 
 Native netkit uses a separate private-entry lookup object. Its frozen gate
 contains the private peer ifindex and network generation. The primary hook
-accepts only the trusted delivery marker after assignment publication; the
-namespace hook requires that ingress and the current generation before choosing
-a TCP or UDP listener. This replaces the UDP five-tuple HASH lookup with a
+accepts only frames the selecting programs marked, whether or not their
+assignment is published yet; the namespace hook requires that ingress and the
+current generation before choosing a TCP or UDP listener. This replaces the UDP five-tuple HASH lookup with a
 single-entry ARRAY lookup. A network handover revokes the old gate and creates
 a new pair, preventing queued packets on a retired entry from matching a new
 generation. `TCRuntime.SetNetworkGeneration` coordinates that replacement;
@@ -220,8 +220,8 @@ A deletion at close lost a reopening session's first datagram, and the
 kernel's one-second activity coalescing cannot reveal such a packet to a
 delayed delete. Packets that find a userspace retirement claim, a sibling CPU
 publishing the same socket's tuple, or a retiring return route are delivered
-rather than dropped: the TC listener lookup does not depend on the UDP mirror,
-and a retiring route is replaced by a new incarnation that the reclaimer's
+rather than dropped: neither the TC listener lookup nor netkit's private lookup
+depends on the UDP mirror, and a retiring route is replaced by a new incarnation that the reclaimer's
 generation recheck leaves alone. Steady UDP packets consult the claim map only
 when they refresh the activity stamp, at most once per second per flow.
 
