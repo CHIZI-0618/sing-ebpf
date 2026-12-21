@@ -14,13 +14,12 @@ func TestSharedNetworkCloseClearsFlowBookkeeping(t *testing.T) {
 	flow := SharedPacketRewriteFlowHandle{}
 	backend := &SharedPacketRewriteBackend{
 		runtime:             &sharedPacketRewriteRuntime{control_map_fd: -1},
-		flowReferences:      map[SharedPacketRewriteFlowHandle]uint32{flow: 1},
-		flowReleases:        map[SharedPacketRewriteFlowHandle]sharedTCPFlowRelease{flow: {deadline: time.Now()}},
-		flowReleaseDeadline: time.Now(),
+		flows:               map[SharedPacketRewriteFlowHandle]sharedFlowState{flow: {releasedNS: 1}},
 		flowSweepCandidates: []sharedNetworkFlowEntry{{}},
 		flowSweepRemoved:    1,
 	}
 	backend.flowSweepScratch.keys = []sharedNetworkOriginalKey{{}}
+	backend.flowReleaseQueue.push(sharedFlowRelease{flow: flow, releasedNS: 1})
 
 	stop := make(chan struct{})
 	var readers sync.WaitGroup
@@ -33,7 +32,7 @@ func TestSharedNetworkCloseClearsFlowBookkeeping(t *testing.T) {
 				return
 			default:
 				_ = backend.KnownFlowUsage()
-				_, _ = backend.NextTCPFlowReleaseDelay(time.Now())
+				_, _ = backend.NextFlowReleaseDelay(time.Now())
 			}
 		}
 	}()
@@ -48,8 +47,8 @@ func TestSharedNetworkCloseClearsFlowBookkeeping(t *testing.T) {
 	if usage := backend.KnownFlowUsage(); usage.Entries != 0 {
 		t.Fatalf("closed backend retained flow usage: %+v", usage)
 	}
-	if _, pending := backend.NextTCPFlowReleaseDelay(time.Now()); pending {
-		t.Fatal("closed backend retained a TCP release deadline")
+	if _, pending := backend.NextFlowReleaseDelay(time.Now()); pending {
+		t.Fatal("closed backend retained a release deadline")
 	}
 	if backend.flowSweepScratch.keys != nil || backend.flowSweepCandidates != nil || backend.flowSweepRemoved != 0 {
 		t.Fatal("closed backend retained flow sweep state")
@@ -180,7 +179,7 @@ func TestMakeSharedPacketRewriteFlowHandle(t *testing.T) {
 	}
 	if flow.originalKey.InterfaceIndex != 42 ||
 		flow.originalKey.OriginalPort != original.Port() ||
-		flow.listenerKey != key ||
+		flow.listenerKey() != key ||
 		flow.generation != 99 {
 		t.Fatalf("unexpected shared-network flow: %+v", flow)
 	}
@@ -189,7 +188,7 @@ func TestMakeSharedPacketRewriteFlowHandle(t *testing.T) {
 	}
 	fromOriginal := makeSharedPacketRewriteFlowHandleFromOriginal(
 		flow.originalKey,
-		flow.listenerKey.TokenAddr,
+		flow.tokenAddr,
 		tokenDestination.Port(),
 		flow.generation,
 	)

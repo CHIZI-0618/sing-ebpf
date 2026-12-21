@@ -571,14 +571,14 @@ func (b *SharedPacketRewriteBackend) ReserveUDPReplyFlow(base *SharedPacketRewri
 func (b *SharedPacketRewriteBackend) ReleaseFlow(flow *SharedPacketRewriteFlowHandle) error {
 	return core.UnwrapSharedPacketRewriteBackend(b).ReleaseFlow(flow)
 }
-func (b *SharedPacketRewriteBackend) TCPFlowWake() <-chan struct{} {
-	return core.UnwrapSharedPacketRewriteBackend(b).TCPFlowWake()
+func (b *SharedPacketRewriteBackend) FlowWake() <-chan struct{} {
+	return core.UnwrapSharedPacketRewriteBackend(b).FlowWake()
 }
-func (b *SharedPacketRewriteBackend) NextTCPFlowReleaseDelay(now time.Time) (time.Duration, bool) {
-	return core.UnwrapSharedPacketRewriteBackend(b).NextTCPFlowReleaseDelay(now)
+func (b *SharedPacketRewriteBackend) NextFlowReleaseDelay(now time.Time) (time.Duration, bool) {
+	return core.UnwrapSharedPacketRewriteBackend(b).NextFlowReleaseDelay(now)
 }
-func (b *SharedPacketRewriteBackend) FlushReleasedTCPFlows(now time.Time, budget uint32) (uint32, error) {
-	return core.UnwrapSharedPacketRewriteBackend(b).FlushReleasedTCPFlows(now, budget)
+func (b *SharedPacketRewriteBackend) FlushReleasedFlows(now time.Time, budget uint32) (uint32, error) {
+	return core.UnwrapSharedPacketRewriteBackend(b).FlushReleasedFlows(now, budget)
 }
 func (b *SharedPacketRewriteBackend) SweepOrphanedFlows(maxIdle time.Duration, fallbackBudget uint32) (SharedPacketRewriteSweepResult, error) {
 	return core.UnwrapSharedPacketRewriteBackend(b).SweepOrphanedFlows(maxIdle, fallbackBudget)

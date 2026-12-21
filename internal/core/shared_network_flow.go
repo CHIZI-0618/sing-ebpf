@@ -132,9 +132,10 @@ func (b *SharedPacketRewriteBackend) ReserveUDPReplyFlow(
 			b.control.ListenerPort,
 			generation,
 		)
+		listenerKey := flow.listenerKey()
 		err = updateMapWithFlags(
 			int(b.runtime.flow_by_token_map_fd),
-			unsafe.Pointer(&flow.listenerKey),
+			unsafe.Pointer(&listenerKey),
 			unsafe.Pointer(&originalValue),
 			bpfNoExist,
 		)
@@ -237,74 +238,6 @@ func (b *SharedPacketRewriteBackend) udpReplyTokenPrefix(family uint8) (netip.Pr
 	return netip.Prefix{}, E.New("shared-network UDP reply address family is not enabled: ", family)
 }
 
-func (b *SharedPacketRewriteBackend) ReleaseFlow(flow *SharedPacketRewriteFlowHandle) error {
-	if b == nil || flow == nil {
-		return nil
-	}
-	b.access.RLock()
-	defer b.access.RUnlock()
-	if b.runtime == nil {
-		return nil
-	}
-	b.flowAccess.Lock()
-	defer b.flowAccess.Unlock()
-	if !b.releaseFlowReferenceLocked(*flow) {
-		return nil
-	}
-	if flow.originalKey.Protocol == ProtocolTCP {
-		b.deferTCPFlowReleaseLocked(*flow, time.Now())
-		return nil
-	}
-	_, err := b.deleteFlowGenerationLocked(*flow)
-	return err
-}
-
-// sharedTCPFlowRelease is a closed TCP flow waiting out its release grace.
-// releasedNS is the monotonic release time, the clock of the kernel's
-// last_seen_ns; a later last_seen_ns means a new connection reused the flow.
-type sharedTCPFlowRelease struct {
-	deadline   time.Time
-	releasedNS uint64
-}
-
-func (b *SharedPacketRewriteBackend) deferTCPFlowReleaseLocked(flow SharedPacketRewriteFlowHandle, now time.Time) {
-	if b.flowReleases == nil {
-		b.flowReleases = make(map[SharedPacketRewriteFlowHandle]sharedTCPFlowRelease)
-	}
-	deadline := now.Add(sharedNetworkTCPReleaseGrace)
-	b.flowReleases[flow] = sharedTCPFlowRelease{deadline: deadline, releasedNS: monotonicNowNS()}
-	if b.flowReleaseDeadline.IsZero() || deadline.Before(b.flowReleaseDeadline) {
-		b.flowReleaseDeadline = deadline
-	}
-	b.signalFlowWake()
-}
-
-func (b *SharedPacketRewriteBackend) signalFlowWake() {
-	select {
-	case b.flowWake <- struct{}{}:
-	default:
-	}
-}
-
-func (b *SharedPacketRewriteBackend) TCPFlowWake() <-chan struct{} {
-	if b == nil {
-		return nil
-	}
-	return b.flowWake
-}
-
-func (b *SharedPacketRewriteBackend) NextTCPFlowReleaseDelay(now time.Time) (time.Duration, bool) {
-	if b == nil {
-		return 0, false
-	}
-	b.flowAccess.Lock()
-	defer b.flowAccess.Unlock()
-	if b.flowReleaseDeadline.IsZero() {
-		return 0, false
-	}
-	return max(b.flowReleaseDeadline.Sub(now), 0), true
-}
-
 func (b *SharedPacketRewriteBackend) validateFlowGenerationLocked(flow SharedPacketRewriteFlowHandle) error {
 	var current sharedNetworkTokenValue
 	if err := lookupMap(
@@ -314,7 +247,7 @@ func (b *SharedPacketRewriteBackend) validateFlowGenerationLocked(flow SharedPac
 	); err != nil {
 		return E.Cause(err, "validate shared-network flow generation")
 	}
-	if current.Generation != flow.generation || current.TokenAddr != flow.listenerKey.TokenAddr {
+	if current.Generation != flow.generation || current.TokenAddr != flow.tokenAddr {
 		return E.Cause(unix.ENOENT, "shared-network flow generation changed")
 	}
 	return nil
@@ -351,7 +284,7 @@ func (b *SharedPacketRewriteBackend) deleteFlowGenerationLocked(flow SharedPacke
 	if originalErr != nil && !errors.Is(originalErr, unix.ENOENT) {
 		return false, originalErr
 	}
-	if originalErr == nil && current.Generation == flow.generation && current.TokenAddr == flow.listenerKey.TokenAddr {
+	if originalErr == nil && current.Generation == flow.generation && current.TokenAddr == flow.tokenAddr {
 		if err := deleteMapIfExists(
 			int(b.runtime.flow_by_original_map_fd),
 			unsafe.Pointer(&flow.originalKey),
@@ -364,10 +297,11 @@ func (b *SharedPacketRewriteBackend) deleteFlowGenerationLocked(flow SharedPacke
 }
 
 func (b *SharedPacketRewriteBackend) deleteTokenGenerationLocked(flow SharedPacketRewriteFlowHandle) error {
+	listenerKey := flow.listenerKey()
 	var current sharedNetworkOriginalValue
 	err := lookupMap(
 		int(b.runtime.flow_by_token_map_fd),
-		unsafe.Pointer(&flow.listenerKey),
+		unsafe.Pointer(&listenerKey),
 		unsafe.Pointer(&current),
 	)
 	if errors.Is(err, unix.ENOENT) {
@@ -381,84 +315,8 @@ func (b *SharedPacketRewriteBackend) deleteTokenGenerationLocked(flow SharedPack
 	}
 	return deleteMapIfExists(
 		int(b.runtime.flow_by_token_map_fd),
-		unsafe.Pointer(&flow.listenerKey),
+		unsafe.Pointer(&listenerKey),
 	)
-}
-
-func (b *SharedPacketRewriteBackend) retainFlowLocked(flow SharedPacketRewriteFlowHandle) {
-	delete(b.flowReleases, flow)
-	if b.flowReferences == nil {
-		b.flowReferences = make(map[SharedPacketRewriteFlowHandle]uint32)
-	}
-	b.flowReferences[flow]++
-	b.signalFlowWake()
-}
-
-func (b *SharedPacketRewriteBackend) FlushReleasedTCPFlows(now time.Time, budget uint32) (uint32, error) {
-	if b == nil {
-		return 0, errBackendClosed
-	}
-	if budget == 0 {
-		return 0, unix.EINVAL
-	}
-	b.access.RLock()
-	defer b.access.RUnlock()
-	if b.runtime == nil {
-		return 0, errBackendClosed
-	}
-	b.flowAccess.Lock()
-	defer b.flowAccess.Unlock()
-	var processed uint32
-	var removed uint32
-	var flushErr error
-	var earliest time.Time
-	budgetExhausted := false
-	for flow, release := range b.flowReleases {
-		deadline := release.deadline
-		if processed >= budget {
-			budgetExhausted = true
-			break
-		}
-		if now.Before(deadline) {
-			if earliest.IsZero() || deadline.Before(earliest) {
-				earliest = deadline
-			}
-			continue
-		}
-		processed++
-		if b.flowReferences[flow] > 0 {
-			delete(b.flowReleases, flow)
-			continue
-		}
-		delete(b.flowReleases, flow)
-		flowRemoved, err := b.deleteReleasedFlowLocked(flow, release.releasedNS)
-		if err != nil {
-			flushErr = E.Errors(flushErr, err)
-			continue
-		}
-		if flowRemoved {
-			removed++
-		}
-	}
-	if budgetExhausted {
-		b.flowReleaseDeadline = now
-	} else {
-		b.flowReleaseDeadline = earliest
-	}
-	return removed, flushErr
-}
-
-func (b *SharedPacketRewriteBackend) releaseFlowReferenceLocked(flow SharedPacketRewriteFlowHandle) bool {
-	references := b.flowReferences[flow]
-	if references == 0 {
-		return false
-	}
-	if references > 1 {
-		b.flowReferences[flow] = references - 1
-		return false
-	}
-	delete(b.flowReferences, flow)
-	return true
 }
 
 type sharedNetworkFlowEntry struct {
@@ -623,7 +481,7 @@ func (b *SharedPacketRewriteBackend) removeOrphanedFlowCandidate(
 	)
 	b.flowAccess.Lock()
 	defer b.flowAccess.Unlock()
-	if b.flowReferences[flow] > 0 {
+	if b.flows[flow].references > 0 {
 		return false, true, nil
 	}
 	var current sharedNetworkTokenValue

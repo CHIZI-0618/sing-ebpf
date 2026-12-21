@@ -11,7 +11,9 @@ import (
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
-const sharedNetworkTCPReleaseGrace = time.Second
+// sharedNetworkFlowReleaseGrace is how long a released flow keeps its kernel
+// state; see ReleaseFlow.
+const sharedNetworkFlowReleaseGrace = time.Second
 
 type SharedPacketRewriteConfig struct {
 	ListenerPort uint16
@@ -102,10 +104,26 @@ type sharedNetworkOriginalValue struct {
 	Reserved2      [2]byte
 }
 
+// SharedPacketRewriteFlowHandle names one generation of a flow. It keeps the
+// token and listener port rather than the whole listener key, whose other
+// fields repeat the original key: a handle is a map key and a queue entry for
+// every flow userspace holds or is releasing.
 type SharedPacketRewriteFlowHandle struct {
-	originalKey sharedNetworkOriginalKey
-	listenerKey sharedNetworkListenerKey
-	generation  uint64
+	originalKey  sharedNetworkOriginalKey
+	tokenAddr    [16]byte
+	listenerPort uint16
+	generation   uint64
+}
+
+func (h *SharedPacketRewriteFlowHandle) listenerKey() sharedNetworkListenerKey {
+	return sharedNetworkListenerKey{
+		Family:       h.originalKey.Family,
+		Protocol:     h.originalKey.Protocol,
+		ListenerPort: h.listenerPort,
+		TokenAddr:    h.tokenAddr,
+		ClientPort:   h.originalKey.ClientPort,
+		ClientAddr:   h.originalKey.ClientAddr,
+	}
 }
 
 func (h *SharedPacketRewriteFlowHandle) InterfaceIndex() uint32 {
@@ -229,8 +247,9 @@ func makeSharedPacketRewriteFlowHandle(key sharedNetworkListenerKey, value share
 			ClientAddr:     key.ClientAddr,
 			OriginalAddr:   value.Addr,
 		},
-		listenerKey: key,
-		generation:  value.Generation,
+		tokenAddr:    key.TokenAddr,
+		listenerPort: key.ListenerPort,
+		generation:   value.Generation,
 	}
 }
 
@@ -241,11 +260,9 @@ func makeSharedPacketRewriteFlowHandleFromOriginal(
 	generation uint64,
 ) SharedPacketRewriteFlowHandle {
 	return SharedPacketRewriteFlowHandle{
-		originalKey: key,
-		listenerKey: sharedNetworkListenerKey{
-			Family: key.Family, Protocol: key.Protocol, ListenerPort: listenerPort,
-			TokenAddr: token, ClientPort: key.ClientPort, ClientAddr: key.ClientAddr,
-		},
-		generation: generation,
+		originalKey:  key,
+		tokenAddr:    token,
+		listenerPort: listenerPort,
+		generation:   generation,
 	}
 }
