@@ -100,8 +100,15 @@ func TestTCReleasedReturnRouteReclaimIntegration(t *testing.T) {
 	b.runtime.maps["tc_return"] = returnMap
 	b.flowStore.assignment.capacity = 8
 	destination := netip.MustParseAddrPort("203.0.113.10:443")
+	// Stamps are CLOCK_MONOTONIC, which in a freshly booted test VM may still
+	// be below the grace, so the test never subtracts from the current time:
+	// 1 is the oldest stamp that still counts as seen. The release check
+	// only applies once the clock has passed the grace, so wait for that.
+	for monotonicNowNS() <= 2*uint64(tcReleasedReturnGrace) {
+		time.Sleep(100 * time.Millisecond)
+	}
 	now := monotonicNowNS()
-	quiet := now - uint64(10*time.Second)
+	const quiet = 1
 	put := func(port uint16, lastSeen, generation uint64) (netip.AddrPort, tcAssignKey) {
 		source := netip.AddrPortFrom(netip.MustParseAddr("192.0.2.2"), port)
 		key, _ := makeTCAssignKey(ProtocolTCP, destination, source, 0)
@@ -144,7 +151,7 @@ func TestTCReleasedReturnRouteReclaimIntegration(t *testing.T) {
 	// Move every release past the grace instead of sleeping.
 	b.flowStore.returns.access.Lock()
 	for index := b.flowStore.returns.releasedHead; index < len(b.flowStore.returns.released); index++ {
-		b.flowStore.returns.released[index].releasedNS -= uint64(tcReleasedReturnGrace)
+		b.flowStore.returns.released[index].releasedNS = quiet
 	}
 	b.flowStore.returns.access.Unlock()
 	if result := sweep(); result.ReturnRemoved != 1 {
