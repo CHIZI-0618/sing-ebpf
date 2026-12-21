@@ -401,8 +401,62 @@ func TestRemoveAssignmentIfMatch(t *testing.T) {
 	} else if !removed {
 		t.Fatal("matching assignment was not removed")
 	}
-	if _, err := backend.LookupAssignment(ProtocolUDP, source, destination, 17, false); err == nil {
-		t.Fatal("matching removal left assignment in map")
+	// A datagram delivered before the close still finds its metadata.
+	if value, err := backend.LookupAssignment(ProtocolUDP, source, destination, 17, false); err != nil || !sameTCAssignment(value, expected) ||
+		value.NetworkGeneration&tcAssignmentReleased != 0 {
+		t.Fatalf("released assignment lookup: value=%+v err=%v", value, err)
+	}
+	key, err := makeTCAssignKey(ProtocolUDP, source, destination, 17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var released TCAssignment
+	if err = lookupMap(backend.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&released)); err != nil ||
+		released.NetworkGeneration&tcAssignmentReleased == 0 {
+		t.Fatalf("assignment was not marked released: %+v err=%v", released, err)
+	}
+	// Maintenance keeps a released record through the grace, then reclaims it.
+	backend.flowStore.assignment.capacity = 64
+	if result, err := backend.SweepFlows(time.Hour, 64); err != nil || result.Removed != 0 {
+		t.Fatalf("released assignment reclaimed within its grace: %+v err=%v", result, err)
+	}
+	if now := monotonicNowNS(); now <= uint64(tcReleasedAssignmentGrace) {
+		time.Sleep(tcReleasedAssignmentGrace - time.Duration(now) + time.Millisecond)
+	}
+	released.LastSeenNS = 1
+	if err = updateMap(backend.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&released)); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := backend.SweepFlows(time.Hour, 64); err != nil || result.Removed != 1 {
+		t.Fatalf("released assignment was not reclaimed after its grace: %+v err=%v", result, err)
+	}
+	if _, err = backend.LookupAssignment(ProtocolUDP, source, destination, 17, false); err == nil {
+		t.Fatal("reclaimed assignment remains in map")
+	}
+}
+
+// TestSweepFlowsKeepsRepublishedAssignment covers a released record that the
+// next packet of its tuple republished: a new generation without the release
+// mark is a live incarnation, never a reclaim candidate within maxIdle.
+func TestSweepFlowsKeepsRepublishedAssignment(t *testing.T) {
+	backend := newTestAssignmentBackend(t)
+	backend.flowStore.assignment.capacity = 64
+	source := netip.MustParseAddrPort("192.0.2.10:53000")
+	destination := netip.MustParseAddrPort("1.1.1.1:443")
+	expected := TCAssignment{SocketCookie: 0x4444, InterfaceIndex: 17, Path: TCPathShared, Generation: 1, LastSeenNS: monotonicNowNS()}
+	writeTestAssignment(t, backend, ProtocolUDP, source, destination, 17, expected)
+	if removed, err := backend.RemoveAssignmentIfMatch(ProtocolUDP, source, destination, 17, expected); err != nil || !removed {
+		t.Fatalf("release: removed=%v err=%v", removed, err)
+	}
+	republished := expected
+	republished.Generation = 2
+	republished.LastSeenNS = 1
+	writeTestAssignment(t, backend, ProtocolUDP, source, destination, 17, republished)
+	if result, err := backend.SweepFlows(time.Hour, 64); err != nil || result.Removed != 0 {
+		t.Fatalf("republished assignment reclaimed: %+v err=%v", result, err)
+	}
+	if value, err := backend.LookupAssignment(ProtocolUDP, source, destination, 17, false); err != nil || value.Generation != 2 {
+		t.Fatalf("republished assignment: value=%+v err=%v", value, err)
 	}
 }
 
@@ -439,8 +493,14 @@ func TestRemoveAssignmentIfMatchFollowsActivityRefresh(t *testing.T) {
 	} else if !removed {
 		t.Fatal("an assignment whose activity was refreshed was not removed")
 	}
-	if _, err = backend.LookupAssignment(ProtocolUDP, source, destination, 17, false); err == nil {
-		t.Fatal("refreshed assignment remains in map")
+	key, err := makeTCAssignKey(ProtocolUDP, source, destination, 17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var released TCAssignment
+	if err = lookupMap(backend.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&released)); err != nil ||
+		released.NetworkGeneration&tcAssignmentReleased == 0 || released.Generation != written.Generation {
+		t.Fatalf("refreshed assignment was not released: %+v err=%v", released, err)
 	}
 }
 

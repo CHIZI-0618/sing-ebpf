@@ -47,6 +47,19 @@ const (
 	tcAssignmentClaimRetire  uint32 = 2
 )
 
+// tcAssignmentReleased marks an assignment whose consumer session closed. The
+// record stays readable for datagrams already delivered: a consumer that reads
+// one of them after the close still finds its metadata. The next packet of the
+// tuple republishes the record, because its network generation no longer
+// matches; a record still released after tcReleasedAssignmentGrace is
+// reclaimed by maintenance. Deleting at close instead lost the first datagram
+// of a session that reopened while the close was in progress, and the
+// kernel's coalesced activity stamp cannot show such a packet to a delayed
+// delete either.
+const tcAssignmentReleased uint32 = ^networkGenerationMask
+
+const tcReleasedAssignmentGrace = 2 * time.Second
+
 type TCAssignment struct {
 	SocketCookie      uint64
 	LastSeenNS        uint64
@@ -157,6 +170,8 @@ func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.A
 		}
 		return TCAssignment{}, err
 	}
+	// A released record still describes datagrams delivered before its close.
+	assignment.NetworkGeneration &= networkGenerationMask
 	if assignment.NetworkGeneration != b.control.NetworkGeneration {
 		return TCAssignment{}, fmt.Errorf("%w: %w", ErrTCAssignmentStale, unix.ENOENT)
 	}
@@ -169,9 +184,11 @@ func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.A
 	return assignment, nil
 }
 
-// RemoveAssignmentIfMatch removes one assignment only when its incarnation
+// RemoveAssignmentIfMatch releases one assignment only when its incarnation
 // still belongs to the closing session. The retirement claim fences the value
-// between the first lookup and the conditional delete.
+// between the first lookup and the release. The record is not deleted here:
+// it is marked released and maintenance reclaims it after a quiet grace,
+// unless a new packet of the tuple republishes it first.
 func (b *TCBackend) RemoveAssignmentIfMatch(protocol uint8, source, destination netip.AddrPort, interfaceIndex uint32, expected TCAssignment) (bool, error) {
 	key, err := makeTCAssignKey(protocol, source, destination, interfaceIndex)
 	if err != nil {
@@ -214,21 +231,37 @@ func (b *TCBackend) RemoveAssignmentIfMatch(protocol uint8, source, destination 
 	if !sameTCAssignment(fenced, expected) {
 		return false, nil
 	}
-	if err = deleteMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key)); err != nil {
+	fenced.NetworkGeneration |= tcAssignmentReleased
+	fenced.LastSeenNS = monotonicNowNS()
+	if err = updateMapWithFlags(b.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&fenced), uint64(CiliumEBPF.UpdateExist)); err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return false, nil
 		}
 		return false, err
 	}
-	lookupKey := key
-	lookupKey.InterfaceIndex = 0
-	_ = deleteMap(b.flowStore.assignment.udpLookupFD, unsafe.Pointer(&lookupKey))
 	return true, nil
 }
 
+// sameTCAssignment compares two incarnations. The activity stamp and the
+// release mark are state of one incarnation, not part of its identity.
 func sameTCAssignment(left, right TCAssignment) bool {
 	left.LastSeenNS, right.LastSeenNS = 0, 0
+	left.NetworkGeneration &= networkGenerationMask
+	right.NetworkGeneration &= networkGenerationMask
 	return left == right
+}
+
+// reclaimable reports whether maintenance may delete an assignment: an older
+// network incarnation, a released record quiet for the release grace, or a
+// live record idle for maxIdle.
+func (b *TCBackend) assignmentReclaimable(value TCAssignment, staleBefore, releasedBefore uint64) bool {
+	if value.NetworkGeneration&networkGenerationMask != b.control.NetworkGeneration {
+		return true
+	}
+	if value.NetworkGeneration&tcAssignmentReleased != 0 {
+		return value.LastSeenNS <= releasedBefore
+	}
+	return value.LastSeenNS != 0 && value.LastSeenNS <= staleBefore
 }
 
 // SweepFlows performs a bounded cleanup pass for TC assignments and then
@@ -251,10 +284,11 @@ func (b *TCBackend) SweepFlows(maxIdle time.Duration, fallbackBudget uint32) (TC
 	result := TCFlowSweepResult{Usage: MapUsage{Capacity: b.flowStore.assignment.capacity}, FailureMap: "sb_tc_assign"}
 	now := monotonicNowNS()
 	staleBefore := now - min(now, uint64(maxIdle))
+	releasedBefore := now - min(now, uint64(tcReleasedAssignmentGrace))
 	b.flowStore.assignment.candidates = b.flowStore.assignment.candidates[:0]
 	scan, err := b.flowStore.assignment.sweepScratch.scan(b.runtime.maps["tc_assignment"], b.flowStore.assignment.capacity, fallbackBudget,
 		func(key tcAssignKey, value TCAssignment) {
-			if value.NetworkGeneration != b.control.NetworkGeneration || (value.LastSeenNS != 0 && value.LastSeenNS <= staleBefore) {
+			if b.assignmentReclaimable(value, staleBefore, releasedBefore) {
 				b.flowStore.assignment.candidates = append(b.flowStore.assignment.candidates, tcAssignmentSweepEntry{key: key, value: value})
 			}
 		})
@@ -280,7 +314,7 @@ func (b *TCBackend) SweepFlows(maxIdle time.Duration, fallbackBudget uint32) (TC
 			result.Superseded++
 			continue
 		}
-		if current.NetworkGeneration == b.control.NetworkGeneration && current.LastSeenNS > staleBefore {
+		if !b.assignmentReclaimable(current, staleBefore, releasedBefore) {
 			result.InFlight++
 			continue
 		}
@@ -304,7 +338,10 @@ func (b *TCBackend) SweepFlows(maxIdle time.Duration, fallbackBudget uint32) (TC
 			result.Failure = TCFlowSweepFailureLookup
 			return result, err
 		}
-		if !sameTCAssignment(fenced, candidate.value) || (fenced.NetworkGeneration == b.control.NetworkGeneration && fenced.LastSeenNS > staleBefore) {
+		// The release mark is part of this check: a packet that republished
+		// a released record cleared it with a new generation.
+		if !sameTCAssignment(fenced, current) || fenced.NetworkGeneration != current.NetworkGeneration ||
+			!b.assignmentReclaimable(fenced, staleBefore, releasedBefore) {
 			_ = claimMap.Delete(&candidate.key)
 			result.InFlight++
 			continue

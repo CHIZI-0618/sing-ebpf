@@ -33,3 +33,23 @@ func TestTCReturnRetiringMatchesNative(t *testing.T) {
 		t.Fatal("a valid network generation is treated as retiring")
 	}
 }
+
+// TestTCAssignmentReleasedMatchesNative pins the assignment release mark to
+// the native header. The kernel republishes a released record because its
+// network generation no longer matches; userspace must use the same bit.
+func TestTCAssignmentReleasedMatchesNative(t *testing.T) {
+	if _, err := os.Stat("../../go.mod"); errors.Is(err, fs.ErrNotExist) {
+		t.Skip("not running inside the sing-ebpf source tree")
+	}
+	header, err := os.ReadFile("../../native/tc_isolation.h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("#define SB_TC_ASSIGNMENT_RELEASED 0x%08XU", tcAssignmentReleased)
+	if !strings.Contains(string(header), want) {
+		t.Fatalf("native/tc_isolation.h lacks %q", want)
+	}
+	if tcAssignmentReleased&networkGenerationMask != 0 {
+		t.Fatal("the release mark overlaps valid network generations")
+	}
+}

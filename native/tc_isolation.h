@@ -11,6 +11,10 @@
 #define SB_TC_ACTIVITY_REFRESH_NS 1000000000ULL
 #define SB_TC_RETURN_RETIRING 0x80000000U
 #define SB_TC_RETURN_NETWORK_MASK 0x7fffffffU
+// Set by userspace when the consumer session of an assignment closes. The
+// record stays readable for datagrams already in flight; the next packet of
+// the tuple republishes it, and maintenance reclaims it after a quiet grace.
+#define SB_TC_ASSIGNMENT_RELEASED 0x80000000U
 
 // Activity is an idle-cleanup hint, not packet accounting. Coalesce writes
 // while preserving immediate publication of identity/generation changes.
@@ -105,19 +109,33 @@ NOINLINE int redirect_isolated(struct __sk_buff *skb, const struct sb_tc_control
         __builtin_memcpy(value.source_mac, header->destination, 6U);
         __builtin_memcpy(value.destination_mac, header->source, 6U);
     }
+    bool source_mac_valid = ethernet && path == SB_TC_PATH_SHARED;
+    struct sb_tc_assign_value *previous = 0;
+    if (record) {
+        previous = map_lookup(&tc_assignment, flow);
+        // Steady fast path. The return route is published before its
+        // assignment and refreshed together with it, so while the current
+        // incarnation's stamp is less than a refresh interval old the route
+        // exists, belongs to this owner and is fresh: maintenance reclaims
+        // a route only after two quiet seconds. A changed owner, network
+        // generation or release mark fails the comparison and takes the full
+        // path below.
+        if (previous != 0 && previous->socket_cookie == cookie && previous->ifindex == value.ifindex &&
+            previous->path == path && previous->source_mac_valid == source_mac_valid &&
+            previous->network_generation == control->network_generation &&
+            source_mac_equal(previous->source_mac, value.destination_mac) &&
+            (now <= previous->last_seen_ns || now - previous->last_seen_ns < SB_TC_ACTIVITY_REFRESH_NS))
+            return deliver_isolated(skb, control, ethernet, flow->protocol == IPPROTO_UDP_VALUE);
+    }
     struct sb_tc_assign_key reverse;
     reverse_flow(&reverse, flow);
     struct sb_tc_return_value *existing = map_lookup(&tc_return, &reverse);
-    if (existing != 0 && (existing->network_generation & SB_TC_RETURN_RETIRING) != 0U) {
-        increment_stat(SB_TC_STAT_RETURN_UPDATE_FAILURE);
-        return TC_ACT_SHOT;
-    }
-    if (existing != 0 &&
-        (existing->network_generation & SB_TC_RETURN_NETWORK_MASK) !=
-            (value.network_generation & SB_TC_RETURN_NETWORK_MASK)) {
-        // A handover leaves old routes for bounded userspace reclamation. A
-        // new incarnation may replace that stale route, but never overwrite a
-        // route belonging to the current network generation blindly.
+    // A handover leaves old routes for bounded userspace reclamation, and
+    // maintenance fences an unreferenced idle route as retiring before it
+    // deletes it. A packet that finds either publishes a new incarnation: its
+    // generation differs, so the reclaimer's recheck leaves it alone. Never
+    // overwrite a live route of the current network generation blindly.
+    if (existing != 0 && existing->network_generation != value.network_generation) {
         if (map_update(&tc_return, &reverse, &value, BPF_ANY) != 0)
             existing = 0;
         else
@@ -141,79 +159,88 @@ NOINLINE int redirect_isolated(struct __sk_buff *skb, const struct sb_tc_control
 
     if (!record) return deliver_isolated(skb, control, ethernet, false);
 
-    struct sb_tc_assign_value *previous = map_lookup(&tc_assignment, flow);
-    struct sb_tc_assignment_claim *existing_claim = map_lookup(&tc_assignment_claim, flow);
-    // A userspace retirement claim fences this incarnation while it is being
-    // rechecked and deleted. Do not refresh or republish it from the fast path;
-    // the caller will release the claim after the conditional delete.
-    if (existing_claim != 0 && existing_claim->state == SB_TC_ASSIGNMENT_CLAIM_RETIRE) {
-        increment_stat(SB_TC_STAT_ASSIGNMENT_UPDATE_FAILURE);
-        return TC_ACT_SHOT;
-    }
     struct sb_tc_assign_value assignment = {
         .socket_cookie = cookie, .last_seen_ns = now, .ifindex = value.ifindex,
-        .path = path, .source_mac_valid = ethernet && path == SB_TC_PATH_SHARED,
+        .path = path, .source_mac_valid = source_mac_valid,
         .generation = next_assignment_generation(previous, now),
         .network_generation = control->network_generation,
     };
     __builtin_memcpy(assignment.source_mac, value.destination_mac, 6U);
     bool udp_flow = flow->protocol == IPPROTO_UDP_VALUE;
-    bool assignment_same = previous != 0 && previous->socket_cookie == cookie && previous->ifindex == value.ifindex &&
+    // A released record never matches: the network generation it carries has
+    // the release bit set, so its next packet republishes it below.
+    if (previous != 0 && previous->socket_cookie == cookie && previous->ifindex == value.ifindex &&
         previous->path == path && previous->source_mac_valid == assignment.source_mac_valid &&
         previous->network_generation == assignment.network_generation &&
-        source_mac_equal(previous->source_mac, assignment.source_mac);
+        source_mac_equal(previous->source_mac, assignment.source_mac)) {
+        // A UDP assignment is admitted only after its mirror is published, so
+        // stable packets reuse it without a map write. Only idle maintenance
+        // can retire a current incarnation, and only after the activity stamp
+        // went stale, which every stamp refresh rechecks: the refresh comes
+        // first, so either the reclaimer's recheck sees it and keeps the
+        // record, or its claim is visible here and this packet takes the TC
+        // lookup, which does not depend on the mirror being deleted.
+        if (now > previous->last_seen_ns && now - previous->last_seen_ns >= SB_TC_ACTIVITY_REFRESH_NS) {
+            previous->last_seen_ns = now;
+            struct sb_tc_assignment_claim *retiring = map_lookup(&tc_assignment_claim, flow);
+            if (retiring != 0 && retiring->state == SB_TC_ASSIGNMENT_CLAIM_RETIRE)
+                return deliver_isolated(skb, control, ethernet, false);
+        }
+        return deliver_isolated(skb, control, ethernet, udp_flow);
+    }
+    struct sb_tc_assignment_claim claim = {
+        .socket_cookie = cookie, .generation = assignment.generation,
+        .state = SB_TC_ASSIGNMENT_CLAIM_PUBLISH,
+    };
+    bool claimed = false;
+    struct sb_tc_assignment_claim *existing_claim = map_lookup(&tc_assignment_claim, flow);
+    if (existing_claim == 0) {
+        claimed = map_update(&tc_assignment_claim, flow, &claim, BPF_NOEXIST) == 0;
+        if (!claimed) existing_claim = map_lookup(&tc_assignment_claim, flow);
+    }
+    if (!claimed) {
+        // Another owner holds the tuple. A userspace claim fences an
+        // incarnation while it is rechecked and released or deleted; a
+        // concurrent first packet of the same socket (resolvers send A and
+        // AAAA queries at once) finds its sibling publishing; a claim that is
+        // already gone was a sibling that finished. None of them is a reason
+        // to drop the datagram: deliver it through the TC listener lookup,
+        // which needs no mirror, and leave publication to the owner or the
+        // next packet. Only a different socket racing for the tuple is a
+        // conflict.
+        if (existing_claim != 0 && existing_claim->state == SB_TC_ASSIGNMENT_CLAIM_PUBLISH &&
+            existing_claim->socket_cookie != cookie) {
+            increment_stat(SB_TC_STAT_ASSIGNMENT_UPDATE_FAILURE);
+            return TC_ACT_SHOT;
+        }
+        return deliver_isolated(skb, control, ethernet, false);
+    }
+    // The publication claim fences the tuple before its UDP mirror is
+    // changed. If the mirror cannot be admitted, keep the old assignment (if
+    // any) and use the established TC lookup path for this packet.
     struct sb_tc_assign_key lookup_key = *flow;
     lookup_key.interface_index = 0U;
-    bool udp_lookup = false;
-    if (assignment_same) {
-        refresh_tc_activity(&previous->last_seen_ns, now);
-        // A UDP assignment is admitted only after its mirror is published;
-        // stable packets can therefore reuse it without another map write.
-        udp_lookup = udp_flow;
-	} else {
-        struct sb_tc_assignment_claim claim = {
-            .socket_cookie = cookie, .generation = assignment.generation,
-            .state = SB_TC_ASSIGNMENT_CLAIM_PUBLISH,
-		};
-		bool claim_owned = existing_claim != 0 &&
-			existing_claim->socket_cookie == claim.socket_cookie &&
-            existing_claim->generation == claim.generation &&
-            existing_claim->state == SB_TC_ASSIGNMENT_CLAIM_PUBLISH;
-		if (existing_claim == 0) {
-			if (map_update(&tc_assignment_claim, flow, &claim, BPF_NOEXIST) == 0) {
-				claim_owned = true;
-			} else {
-				existing_claim = map_lookup(&tc_assignment_claim, flow);
-				claim_owned = existing_claim != 0 &&
-					existing_claim->socket_cookie == claim.socket_cookie &&
-					existing_claim->generation == claim.generation &&
-					existing_claim->state == SB_TC_ASSIGNMENT_CLAIM_PUBLISH;
-			}
-		}
-		if (!claim_owned) {
-			increment_stat(SB_TC_STAT_ASSIGNMENT_UPDATE_FAILURE);
-			return TC_ACT_SHOT;
-		}
-		// The publication claim fences the tuple before its UDP mirror is
-		// changed. If the mirror cannot be admitted, keep the old assignment
-		// (if any) and use the established TC lookup path for this packet.
-		if (udp_flow && map_update(&tc_udp_lookup, &lookup_key, &assignment, BPF_ANY) != 0) {
-			map_delete(&tc_assignment_claim, flow);
-			return deliver_isolated(skb, control, ethernet, false);
-		}
-		if (map_update(&tc_assignment, flow, &assignment, BPF_ANY) != 0) {
-			map_delete(&tc_assignment_claim, flow);
-			if (udp_flow) {
-				if (previous != 0) map_update(&tc_udp_lookup, &lookup_key, previous, BPF_ANY);
-				else map_delete(&tc_udp_lookup, &lookup_key);
-			}
-			increment_stat(SB_TC_STAT_ASSIGNMENT_UPDATE_FAILURE);
-			return TC_ACT_SHOT;
-		}
-		udp_lookup = udp_flow;
-		map_delete(&tc_assignment_claim, flow);
+    if (udp_flow && map_update(&tc_udp_lookup, &lookup_key, &assignment, BPF_ANY) != 0) {
+        map_delete(&tc_assignment_claim, flow);
+        return deliver_isolated(skb, control, ethernet, false);
     }
-    return deliver_isolated(skb, control, ethernet, udp_lookup);
+    if (map_update(&tc_assignment, flow, &assignment, BPF_ANY) != 0) {
+        map_delete(&tc_assignment_claim, flow);
+        if (udp_flow) {
+            if (previous != 0) map_update(&tc_udp_lookup, &lookup_key, previous, BPF_ANY);
+            else map_delete(&tc_udp_lookup, &lookup_key);
+        }
+        increment_stat(SB_TC_STAT_ASSIGNMENT_UPDATE_FAILURE);
+        return TC_ACT_SHOT;
+    }
+    map_delete(&tc_assignment_claim, flow);
+    return deliver_isolated(skb, control, ethernet, udp_flow);
+}
+
+// Delivered frames carry the delivery peer's MAC and arrive as PACKET_HOST;
+// the helper call is needed only when that is not the case.
+INLINE bool set_packet_host(struct __sk_buff *skb) {
+    return skb->pkt_type == 0U || skb_change_type(skb, 0U) == 0;
 }
 
 INLINE int isolated_delivery(struct __sk_buff *skb, bool legacy, bool udp_only, bool defer_udp_lookup, bool use_sockmap) {
@@ -222,18 +249,20 @@ INLINE int isolated_delivery(struct __sk_buff *skb, bool legacy, bool udp_only, 
     bool udp_lookup = defer_udp_lookup && skb->cb[1] == SB_TC_DELIVERY_UDP_LOOKUP;
     skb->cb[0] = 0U;
     skb->cb[1] = 0U;
+    if (udp_lookup) {
+        // Only a UDP flow whose mirror the selecting program published sets
+        // this marker, so the frame needs no second parse. The mark selects
+        // the private namespace's local route. Socket selection then runs at
+        // its SK_LOOKUP hook, where the registered UDP listener is assigned
+        // without the TC sk_lookup_udp path.
+        if (!set_packet_host(skb)) return TC_ACT_SHOT;
+        skb->mark = control->routing_mark;
+        return TC_ACT_OK;
+    }
     struct sb_tc_assign_key flow;
     __u8 mac[6];
     if (parse_flow(skb, control, SB_TC_FLAG_LOCAL_IPV6 | SB_TC_FLAG_SHARED_IPV6,
             true, false, &flow, mac, 0) != SB_TC_PARSE_FLOW) return TC_ACT_SHOT;
-    if (udp_lookup && flow.protocol == IPPROTO_UDP_VALUE) {
-        // The mark selects the private namespace's local route. Socket
-        // selection then runs at its SK_LOOKUP hook, where the registered UDP
-        // listener is assigned without the TC sk_lookup_udp path.
-        if (skb_change_type(skb, 0U) != 0) return TC_ACT_SHOT; // PACKET_HOST
-        skb->mark = control->routing_mark;
-        return TC_ACT_OK;
-    }
     struct bpf_sock *socket;
     if (!udp_only && flow.protocol == IPPROTO_TCP_VALUE) {
         socket = legacy ? lookup_tcp_socket_legacy(skb, control, &flow) : lookup_tcp_socket(skb, control, &flow);
@@ -263,7 +292,7 @@ INLINE int isolated_delivery(struct __sk_buff *skb, bool legacy, bool udp_only, 
         increment_stat(SB_TC_STAT_SK_ASSIGN_FAILURE);
         return TC_ACT_SHOT;
     }
-    if (skb_change_type(skb, 0U) != 0) return TC_ACT_SHOT; // PACKET_HOST
+    if (!set_packet_host(skb)) return TC_ACT_SHOT;
     skb->mark = control->routing_mark;
     return TC_ACT_OK;
 }
@@ -309,7 +338,7 @@ int sing_ebpf_netkit_delivery(struct __sk_buff *skb) {
         return TC_ACT_SHOT;
     skb->cb[0] = 0U;
     skb->cb[1] = 0U;
-    if (skb_change_type(skb, 0U) != 0) return TC_ACT_SHOT;
+    if (!set_packet_host(skb)) return TC_ACT_SHOT;
     skb->mark = control->routing_mark;
     return TC_ACT_OK;
 }
@@ -333,13 +362,15 @@ int sing_ebpf_tc_isolated_return(struct __sk_buff *skb) {
     } else {
         return TC_ACT_SHOT;
     }
-    struct sb_tc_assign_key fragment_key = flow;
-    fragment_key.source_port = 0U;
-    fragment_key.destination_port = 0U;
-    fragment_key.interface_index = fragment.id;
+    // Only fragments use the fragment key: whole datagrams skip building it.
+    struct sb_tc_assign_key fragment_key;
     __u64 now = ktime_get_ns();
     struct sb_tc_return_value *entry;
     if (fragment.state == 2U) {
+        fragment_key = flow;
+        fragment_key.source_port = 0U;
+        fragment_key.destination_port = 0U;
+        fragment_key.interface_index = fragment.id;
         entry = map_lookup(&tc_return_frag, &fragment_key);
         if (entry == 0) {
             increment_stat(SB_TC_STAT_RETURN_FRAGMENT_MISSING);
@@ -361,26 +392,37 @@ int sing_ebpf_tc_isolated_return(struct __sk_buff *skb) {
         increment_stat(SB_TC_STAT_RETURN_GENERATION_MISMATCH);
         return TC_ACT_SHOT;
     }
-    struct sb_tc_return_value value = *entry;
     if (fragment.state != 2U) refresh_tc_activity(&entry->last_seen_ns, now);
     if (fragment.state == 1U) {
-        value.last_seen_ns = now;
-        if (map_update(&tc_return_frag, &fragment_key, &value, BPF_ANY) != 0) {
+        struct sb_tc_return_value cached = *entry;
+        cached.last_seen_ns = now;
+        fragment_key = flow;
+        fragment_key.source_port = 0U;
+        fragment_key.destination_port = 0U;
+        fragment_key.interface_index = fragment.id;
+        if (map_update(&tc_return_frag, &fragment_key, &cached, BPF_ANY) != 0) {
             increment_stat(SB_TC_STAT_RETURN_UPDATE_FAILURE);
             return TC_ACT_SHOT;
         }
     }
-    if ((value.flags & SB_TC_RETURN_ETHERNET) != 0U) {
-        if (skb_store_bytes(skb, 0U, value.destination_mac, 6U, 0U) != 0 ||
-            skb_store_bytes(skb, 6U, value.source_mac, 6U, 0U) != 0) return TC_ACT_SHOT;
+    // Read the route once: the entry stays valid under RCU, and a concurrent
+    // replacement is no different from a packet that arrived a moment later.
+    __u32 flags = entry->flags;
+    __u32 ifindex = entry->ifindex;
+    if ((flags & SB_TC_RETURN_ETHERNET) != 0U) {
+        // Destination and source MAC are adjacent: rewrite both in one store.
+        __u8 addresses[12];
+        __builtin_memcpy(addresses, entry->destination_mac, 6U);
+        __builtin_memcpy(addresses + 6U, entry->source_mac, 6U);
+        if (skb_store_bytes(skb, 0U, addresses, sizeof(addresses), 0U) != 0) return TC_ACT_SHOT;
     }
-    if (skb_change_type(skb, 0U) != 0) return TC_ACT_SHOT;
+    if (!set_packet_host(skb)) return TC_ACT_SHOT;
     skb->mark = 0U;
     // bpf_redirect skips the stack's skb_cow_head(); Broadcom DHD stalls its AC_BE flow ring
     // on veth replies without room for its msgbuf header. Grow then shrink to reserve it.
-    if ((value.flags & 0xffU) == SB_TC_PATH_SHARED &&
+    if ((flags & 0xffU) == SB_TC_PATH_SHARED &&
         skb_adjust_room(skb, SB_TC_SHARED_RETURN_HEADROOM, BPF_ADJ_ROOM_NET, BPF_F_ADJ_ROOM_FIXED_GSO) == 0 &&
         skb_adjust_room(skb, -SB_TC_SHARED_RETURN_HEADROOM, BPF_ADJ_ROOM_NET, BPF_F_ADJ_ROOM_FIXED_GSO) != 0)
         return TC_ACT_SHOT;
-    return redirect(value.ifindex, (value.flags & 0xffU) == SB_TC_PATH_DELIVERY ? BPF_F_INGRESS : 0U);
+    return redirect(ifindex, (flags & 0xffU) == SB_TC_PATH_DELIVERY ? BPF_F_INGRESS : 0U);
 }
