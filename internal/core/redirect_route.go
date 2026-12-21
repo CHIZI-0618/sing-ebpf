@@ -114,13 +114,13 @@ func NewLocalRouteSet(prefixes []netip.Prefix) (*LocalRouteSet, error) {
 	for _, prefix := range prefixes {
 		user, userErr := ownership.AcquireInstanceSlot(redirectRouteUserName(prefix))
 		if userErr != nil {
-			return nil, E.Errors(E.Cause(userErr, "lock eBPF redirect prefix ", prefix), set.Close())
+			return nil, E.Errors(E.Cause(userErr, "lock eBPF redirect prefix ", prefix), set.closeAfterFailedStart())
 		}
 		set.users = append(set.users, user)
 		set.prefixes = append(set.prefixes, prefix.Masked())
 		route, owned, routeErr := addLocalRoute(loopback.Attrs().Index, prefix)
 		if routeErr != nil {
-			return nil, E.Errors(routeErr, set.Close())
+			return nil, E.Errors(routeErr, set.closeAfterFailedStart())
 		}
 		if owned {
 			set.routes = append(set.routes, route)
@@ -403,9 +403,14 @@ func deleteLocalRoute(route netlink.Route) error {
 	return nil
 }
 
-// Close removes only routes owned by the set. Failed removals remain owned so
-// a later Close call can retry them; the user slots are released with the last
-// of them.
+// Close removes the routes of every prefix the set is the last live user of.
+// The routes of a prefix are shared by all sets using it, so a prefix another
+// live instance still uses keeps its routes: removing them would cut that
+// instance's redirected connections off until its next reconcile, and its
+// loopback route would never come back. The last user removes every redirect
+// route of the prefix, including those other sets installed or left behind.
+// Failed removals remain owned so a later Close call can retry them; the user
+// slots are released with the last of them.
 func (s *LocalRouteSet) Close() error {
 	if s == nil {
 		return nil
@@ -413,6 +418,85 @@ func (s *LocalRouteSet) Close() error {
 	s.access.Lock()
 	defer s.access.Unlock()
 	s.closing = true
+	if len(s.users) == 0 {
+		return s.closeOwnedLocked()
+	}
+	mutex, err := ownership.AcquireInstanceMutex(redirectRouteMutex, ownership.DefaultInstanceMutexTimeout)
+	if err != nil {
+		return E.Cause(err, "lock eBPF redirect routes")
+	}
+	defer mutex.Close()
+	return s.closeSharedLocked()
+}
+
+// closeSharedLocked is Close for a caller that holds s.access and
+// redirectRouteMutex, as NewLocalRouteSet does when it fails part way.
+func (s *LocalRouteSet) closeSharedLocked() error {
+	s.closing = true
+	if len(s.users) == 0 {
+		return s.closeOwnedLocked()
+	}
+	var families []int
+	for _, prefix := range s.prefixes {
+		if family := candidateFamily(prefix); !slices.Contains(families, family) {
+			families = append(families, family)
+		}
+	}
+	installed, err := listRedirectRoutes(families...)
+	if err != nil {
+		return err
+	}
+	var routeErr error
+	for _, prefix := range s.prefixes {
+		shared, sharedErr := redirectPrefixHasOtherUsers(prefix)
+		if sharedErr != nil {
+			routeErr = E.Errors(routeErr, E.Cause(sharedErr, "check users of eBPF redirect prefix ", prefix))
+			continue
+		}
+		removed := true
+		if !shared {
+			for index := range installed[prefix] {
+				if err = deleteLocalRoute(installed[prefix][index]); err != nil {
+					routeErr = E.Errors(routeErr, E.Cause(err, "remove local route for ", prefix))
+					removed = false
+				}
+			}
+		}
+		if removed {
+			// Either removed or handed over to the instances still using them.
+			s.forgetPrefixLocked(prefix)
+		}
+	}
+	if routeErr != nil {
+		return routeErr
+	}
+	return s.closeOwnedLocked()
+}
+
+// closeAfterFailedStart undoes a NewLocalRouteSet that failed part way. The
+// caller already holds redirectRouteMutex, which Close would wait on.
+func (s *LocalRouteSet) closeAfterFailedStart() error {
+	s.access.Lock()
+	defer s.access.Unlock()
+	return s.closeSharedLocked()
+}
+
+// forgetPrefixLocked drops the set's ownership of prefix's routes.
+func (s *LocalRouteSet) forgetPrefixLocked(prefix netip.Prefix) {
+	for key := range s.interfaceRoutes {
+		if key.prefix == prefix {
+			delete(s.interfaceRoutes, key)
+		}
+	}
+	s.routes = slices.DeleteFunc(s.routes, func(route netlink.Route) bool {
+		routePrefix, loaded := prefixFromIPNet(route.Dst)
+		return loaded && routePrefix == prefix
+	})
+}
+
+// closeOwnedLocked removes the routes the set still owns and releases its user
+// slots once none is left.
+func (s *LocalRouteSet) closeOwnedLocked() error {
 	var routeErr error
 	for key, route := range s.interfaceRoutes {
 		if err := deleteLocalInterfaceRoute(route); err != nil {

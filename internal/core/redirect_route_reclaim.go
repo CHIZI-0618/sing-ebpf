@@ -40,24 +40,9 @@ func ReclaimRedirectRoutes() error {
 		return err
 	}
 	defer mutex.Close()
-	routes := make(map[netip.Prefix][]netlink.Route)
-	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
-		for _, protocol := range []netlink.RouteProtocol{loopbackRouteProtocol, localRouteProtocol} {
-			familyRoutes, listErr := netlink.RouteListFiltered(
-				family,
-				&netlink.Route{Table: unix.RT_TABLE_LOCAL, Protocol: protocol},
-				netlink.RT_FILTER_TABLE|netlink.RT_FILTER_PROTOCOL,
-			)
-			if listErr != nil {
-				return E.Cause(listErr, "list eBPF redirect routes")
-			}
-			for _, route := range familyRoutes {
-				prefix, loaded := prefixFromIPNet(route.Dst)
-				if route.Type == unix.RTN_LOCAL && loaded {
-					routes[prefix] = append(routes[prefix], route)
-				}
-			}
-		}
+	routes, err := listRedirectRoutes(unix.AF_INET, unix.AF_INET6)
+	if err != nil {
+		return err
 	}
 	var errs []error
 	for prefix, prefixRoutes := range routes {
@@ -81,4 +66,41 @@ func reclaimRedirectPrefix(prefix netip.Prefix, routes []netlink.Route) error {
 		}
 	}
 	return E.Errors(err, ownership.CloseInstanceSlots(users))
+}
+
+// listRedirectRoutes returns the local-table routes that carry the redirect
+// route protocols, by prefix, whichever set installed them.
+func listRedirectRoutes(families ...int) (map[netip.Prefix][]netlink.Route, error) {
+	routes := make(map[netip.Prefix][]netlink.Route)
+	for _, family := range families {
+		for _, protocol := range []netlink.RouteProtocol{loopbackRouteProtocol, localRouteProtocol} {
+			familyRoutes, err := netlink.RouteListFiltered(
+				family,
+				&netlink.Route{Table: unix.RT_TABLE_LOCAL, Protocol: protocol},
+				netlink.RT_FILTER_TABLE|netlink.RT_FILTER_PROTOCOL,
+			)
+			if err != nil {
+				return nil, E.Cause(err, "list eBPF redirect routes")
+			}
+			for _, route := range familyRoutes {
+				prefix, loaded := prefixFromIPNet(route.Dst)
+				if route.Type == unix.RTN_LOCAL && loaded {
+					routes[prefix] = append(routes[prefix], route)
+				}
+			}
+		}
+	}
+	return routes, nil
+}
+
+// redirectPrefixHasOtherUsers reports whether an instance other than the
+// caller, which holds one user slot of prefix, is alive and uses the prefix.
+// The caller holds redirectRouteMutex, so no set can start using it meanwhile.
+func redirectPrefixHasOtherUsers(prefix netip.Prefix) (bool, error) {
+	free, err := ownership.AcquireDeadInstanceSlots(redirectRouteUserName(prefix))
+	if err != nil {
+		return false, err
+	}
+	others := ownership.MaxInstanceSlots - len(free) - 1
+	return others > 0, ownership.CloseInstanceSlots(free)
 }

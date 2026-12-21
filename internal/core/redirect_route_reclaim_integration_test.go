@@ -5,6 +5,7 @@ package core
 import (
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	"github.com/sagernet/netlink"
@@ -119,5 +120,111 @@ func TestReclaimRedirectRoutesLeavesForeignRoutes(t *testing.T) {
 	}
 	if routes := listReclaimTestRoutes(t); len(routes) != 1 {
 		t.Fatalf("routes after reclaim = %+v, want the foreign route kept", routes)
+	}
+}
+
+// createRouteTestVethUplink is createRouteTestUplink for kernels without the
+// dummy driver: one end of a veth pair carries the default route.
+func createRouteTestVethUplink(t *testing.T) netlink.Link {
+	t.Helper()
+	if err := netlink.LinkAdd(&netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "sbroute0"}, PeerName: "sbroute1"}); err != nil {
+		t.Skipf("create a veth uplink: %v", err)
+	}
+	uplink, err := netlink.LinkByName("sbroute0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := netlink.LinkByName("sbroute1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []netlink.Link{uplink, peer} {
+		if err = netlink.LinkSetUp(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addRouteTestAddress(t, uplink, "10.252.0.1/24")
+	if err = netlink.RouteAdd(&netlink.Route{LinkIndex: uplink.Attrs().Index, Dst: prefixIPNet(netip.MustParsePrefix("0.0.0.0/0"))}); err != nil {
+		t.Fatal(err)
+	}
+	return uplink
+}
+
+func listIPv4RouteTestRoutes(t *testing.T) []netlink.Route {
+	t.Helper()
+	routes, err := listRedirectRoutes(unix.AF_INET)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return routes[routeTestIPv4Prefix]
+}
+
+// Two live sets share a prefix. The first to close leaves every route to the
+// other; the last removes them all, including the loopback route it never
+// installed itself.
+func TestLocalRouteSetCloseKeepsRoutesOfALiveUser(t *testing.T) {
+	requireEBPFIntegration(t, "exercise redirect routes in a network namespace")
+	enterRouteTestNetworkNamespace(t)
+	createRouteTestVethUplink(t)
+	first, err := NewLocalRouteSet([]netip.Prefix{routeTestIPv4Prefix})
+	if err != nil {
+		t.Fatalf("install the redirect routes: %v", err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+	if _, err = first.ReconcileInterfaceRoutes(); err != nil {
+		t.Fatalf("reconcile the first set: %v", err)
+	}
+	second, err := NewLocalRouteSet([]netip.Prefix{routeTestIPv4Prefix})
+	if err != nil {
+		t.Fatalf("install the redirect routes of a second set: %v", err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	if _, err = second.ReconcileInterfaceRoutes(); err != nil {
+		t.Fatalf("reconcile the second set: %v", err)
+	}
+	before := listIPv4RouteTestRoutes(t)
+	if len(before) < 2 {
+		t.Fatalf("routes = %+v, want the loopback and the interface route", before)
+	}
+	if err = first.Close(); err != nil {
+		t.Fatalf("close the first set: %v", err)
+	}
+	if !first.IsClosed() {
+		t.Fatal("the first set still owns routes after handing them over")
+	}
+	if after := listIPv4RouteTestRoutes(t); len(after) != len(before) {
+		t.Fatalf("routes after the first close = %+v, want the %d the second set still uses", after, len(before))
+	}
+	if err = second.Close(); err != nil {
+		t.Fatalf("close the second set: %v", err)
+	}
+	if after := listIPv4RouteTestRoutes(t); len(after) != 0 {
+		t.Fatalf("routes after the last close = %+v, want none", after)
+	}
+}
+
+// A set that fails part way releases what it took without waiting on the
+// route lock it still holds.
+func TestNewLocalRouteSetFailureDoesNotWaitOnItsOwnLock(t *testing.T) {
+	requireEBPFIntegration(t, "exercise redirect routes in a network namespace")
+	enterRouteTestNetworkNamespace(t)
+	uplink := createRouteTestVethUplink(t)
+	// A route of the second prefix through another interface makes its
+	// installation fail after the first prefix's route is in place.
+	conflicting := netip.MustParsePrefix("127.96.0.0/11")
+	if err := netlink.RouteAdd(&netlink.Route{LinkIndex: uplink.Attrs().Index, Dst: prefixIPNet(conflicting)}); err != nil {
+		t.Skipf("add a conflicting route: %v", err)
+	}
+	started := time.Now()
+	set, err := NewLocalRouteSet([]netip.Prefix{routeTestIPv4Prefix, conflicting})
+	if err == nil {
+		_ = set.Close()
+		t.Skip("the kernel accepted an overlapping redirect prefix")
+	}
+	if elapsed := time.Since(started); elapsed >= ownership.DefaultInstanceMutexTimeout {
+		t.Fatalf("failed start took %v, waiting on its own route lock", elapsed)
+	}
+	if routes := listIPv4RouteTestRoutes(t); len(routes) != 0 {
+		t.Fatalf("failed start left routes %+v", routes)
 	}
 }
