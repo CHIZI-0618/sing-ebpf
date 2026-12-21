@@ -3,6 +3,7 @@
 package core
 
 import (
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -120,6 +121,59 @@ func TestReclaimRedirectRoutesLeavesForeignRoutes(t *testing.T) {
 	}
 	if routes := listReclaimTestRoutes(t); len(routes) != 1 {
 		t.Fatalf("routes after reclaim = %+v, want the foreign route kept", routes)
+	}
+}
+
+// Another program may use the redirect route protocols for local routes of its
+// own. Neither reclaiming nor closing a set of the same prefix removes them.
+func TestRedirectRouteCleanupLeavesForeignRoutesWithOurProtocol(t *testing.T) {
+	requireEBPFIntegration(t, "exercise redirect routes in a network namespace")
+	enterRouteTestNetworkNamespace(t)
+	uplink := createRouteTestVethUplink(t)
+	loopback, err := netlink.LinkByName("lo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := netip.MustParsePrefix("198.18.0.0/16")
+	source := net.IPv4(192, 0, 2, 9)
+	if err = netlink.AddrAdd(uplink, &netlink.Addr{IPNet: &net.IPNet{IP: source, Mask: net.CIDRMask(32, 32)}}); err != nil {
+		t.Fatal(err)
+	}
+	foreign := []netlink.Route{
+		{LinkIndex: uplink.Attrs().Index, Protocol: localRouteProtocol, Priority: 77},
+		{LinkIndex: loopback.Attrs().Index, Protocol: loopbackRouteProtocol, Priority: 79},
+	}
+	for index := range foreign {
+		route := &foreign[index]
+		route.Family, route.Dst = unix.AF_INET, prefixIPNet(prefix)
+		route.Table, route.Type, route.Scope = unix.RT_TABLE_LOCAL, unix.RTN_LOCAL, netlink.Scope(unix.RT_SCOPE_HOST)
+		if err = netlink.RouteAdd(route); err != nil {
+			t.Fatalf("add foreign route %d: %v", index, err)
+		}
+	}
+	// Even with a preferred source, only our priority names the interface.
+	address, _ := netip.AddrFromSlice(source.To4())
+	if err = installLocalInterfaceRoute(localInterfaceRoute{prefix: prefix, linkIndex: uplink.Attrs().Index, source: address, priority: 78}, false); err != nil {
+		t.Fatal(err)
+	}
+	expected := len(foreign) + 1
+	count := func() (count int) {
+		routes, err := ListRoutes(unix.AF_INET, unix.RT_TABLE_LOCAL, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, route := range routes {
+			if current, loaded := prefixFromIPNet(route.Dst); loaded && current == prefix {
+				count++
+			}
+		}
+		return count
+	}
+	if err = ReclaimRedirectRoutes(); err != nil {
+		t.Fatalf("reclaim: %v", err)
+	}
+	if remaining := count(); remaining != expected {
+		t.Fatalf("reclaim left %d of %d foreign routes", remaining, expected)
 	}
 }
 

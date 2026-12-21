@@ -45,12 +45,21 @@ func tcDeliveryMACAddress(link netlink.Link) (commonEBPF.MACAddress, bool) {
 	return address, true
 }
 
+// The host end is named tcRedirectNamePrefix and the private end
+// tcDeliveryNamePrefix, each followed by tcDeliveryNameSuffixLength hexadecimal
+// digits.
+const (
+	tcRedirectNamePrefix       = "sbt"
+	tcDeliveryNamePrefix       = "sbd"
+	tcDeliveryNameSuffixLength = 8
+)
+
 func nextTCDeliveryNames() (string, string, error) {
 	for range 1024 {
 		sequence := tcVethSequence.Add(1)
 		suffix := fmt.Sprintf("%04x%04x", uint32(os.Getpid())&0xffff, sequence&0xffff)
-		redirectName := "sbt" + suffix
-		deliveryName := "sbd" + suffix
+		redirectName := tcRedirectNamePrefix + suffix
+		deliveryName := tcDeliveryNamePrefix + suffix
 		if len(redirectName) > 15 || len(deliveryName) > 15 {
 			return "", "", E.New("TC eBPF delivery link name exceeds Linux limit")
 		}

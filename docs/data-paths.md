@@ -100,6 +100,18 @@ source is that interface's address. An IPv4 loopback route is installed first
 for unbound sockets. Owned routes use protocol 83. Consumers reconcile them on
 interface and address changes.
 
+At most 64 interfaces get a route per prefix, so a PPPoE concentrator or a
+container host does not grow the local table by a route for each session or
+network. Beyond that the interface public destinations leave through comes
+first, then physical interfaces, then PPP and tunnels, then bridges, veth and
+the like. A socket bound to an interface left out is routed as if the prefix had
+no interface routes. An equal route someone else installed is used as it is and
+never replaced or removed.
+
+Reconciliation has the kernel select the owned routes (Linux 4.20), so its cost
+does not depend on the size of the routing tables, and it changes nothing on the
+word of a listing the kernel reports as interrupted.
+
 ### Existing hook owners
 
 Multi-program attachment is preferred. Legacy exclusive attachment is attempted
@@ -149,6 +161,10 @@ port equal to the listener port from colliding with listener lookup.
 The namespace is caller-owned and must outlive the runtime and its sockets.
 No named namespace mount, holder process or host NAT change is needed. A
 namespace is mandatory; there is no silent host-listener fallback.
+The namespace keeps no TIME_WAIT state (`tcp_max_tw_buckets=0`): its
+transparent listeners close first whenever the remote server does, and a
+client reusing such a tuple would otherwise have its SYN assigned to a
+TIME_WAIT socket the kernel cannot hand to a listener on another port.
 
 The delivery transaction first attempts L2 netkit, available upstream since
 Linux 6.7 with `CONFIG_NETKIT`. A rejected create or subsequent setup operation
@@ -162,6 +178,16 @@ link; unsupported listeners retain TCX/clsact delivery. A rejected load or attac
 and programs before trying TCX ingress, then clsact ingress. Veth uses the same
 TCX/clsact fallback. A failed setup of that chain rolls back the pair before
 trying veth. Link selection alone is not evidence of a measured performance gain.
+
+The host end takes no part in the host's routing. It is up but kept dormant (RFC
+2863 link mode), so it never reports `IFF_RUNNING`: IPv6 address configuration
+does not start on it, and DHCP clients and network managers, which wait for a
+carrier, leave it alone. Before that, the kernel gave it `fe80::/64` and
+`ff00::/8` routes, and a client that manages every interface could give it a
+`169.254.0.0/16` address and a default route, which sent the host's traffic into
+the private namespace. Redirect helpers and the drivers do not look at the link
+mode. Repair removes any address or route found on the link, and
+`IsTCDeliveryInterface` lets consumers that follow the default interface skip it.
 
 Veth ends get explicit locally administered MAC addresses. If udev manages the
 host namespace, setup waits up to three seconds for host-end processing before

@@ -3,12 +3,16 @@
 package runtime
 
 import (
+	"net"
 	"os"
 	"strings"
 	"testing"
 
+	core "github.com/CHIZI-0618/sing-ebpf/internal/core"
 	"github.com/CHIZI-0618/sing-ebpf/internal/ownership"
 	"github.com/sagernet/netlink"
+
+	"golang.org/x/sys/unix"
 )
 
 func newLocalnetRestoreTestInterface(t *testing.T, name string) {
@@ -80,5 +84,38 @@ func TestLocalnetRestoreDoesNotTouchLiveOwner(t *testing.T) {
 	}
 	if value := localnetRestoreTestValue(t, "sblnr1"); value != "1" {
 		t.Fatalf("route_localnet under live lease = %s, want 1", value)
+	}
+}
+
+// The table and protocol of the records are not reserved for sing-ebpf.
+func TestLocalnetRestoreLeavesForeignRoutes(t *testing.T) {
+	enterTestNetworkNamespace(t)
+	newLocalnetRestoreTestInterface(t, "sbln0")
+	link, err := netlink.LinkByName("sbln0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := localnetRestoreRoute(link.Attrs().Index, "sbln0")
+	foreign.Dst = &net.IPNet{IP: net.IPv4(198, 51, 100, 0).To4(), Mask: net.CIDRMask(24, 32)}
+	if err = netlink.RouteAdd(&foreign); err != nil {
+		t.Fatal(err)
+	}
+	collision := localnetRestoreRoute(link.Attrs().Index, "sbln0")
+	collision.Protocol = unix.RTPROT_STATIC
+	if err = netlink.RouteAdd(&collision); err != nil {
+		t.Fatal(err)
+	}
+	if err = recordLocalnetRestore("sbln0"); err == nil {
+		t.Fatal("a foreign route was replaced by a restore record")
+	}
+	if err = ReclaimSharedRewriteLocalnet(); err != nil {
+		t.Fatal(err)
+	}
+	routes, err := core.ListRoutes(unix.AF_INET, localnetRestoreTable, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != 2 {
+		t.Fatalf("foreign routes after reclaim: %+v", routes)
 	}
 }
