@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
-	"time"
 	"unsafe"
 
 	E "github.com/sagernet/sing/common/exceptions"
@@ -50,9 +49,10 @@ type SharedPacketRewriteBackend struct {
 	health              backendHealth
 	flowAccess          sync.Mutex
 	replyTokenSequence  atomic.Uint64
-	flowReferences      map[SharedPacketRewriteFlowHandle]uint32
-	flowReleases        map[SharedPacketRewriteFlowHandle]sharedTCPFlowRelease
-	flowReleaseDeadline time.Time
+	flows               map[SharedPacketRewriteFlowHandle]sharedFlowState
+	flowsPeak           int
+	flowReleaseQueue    sharedFlowReleaseQueue
+	flowUsageWakeLevel  uint32
 	flowWake            chan struct{}
 	flowSweepAccess     sync.Mutex
 	flowSweepScratch    mapScanScratch[sharedNetworkOriginalKey, sharedNetworkTokenValue]
@@ -477,9 +477,10 @@ func (b *SharedPacketRewriteBackend) MapCapacity() SharedPacketRewriteMapCapacit
 	return b.mapCapacity
 }
 
-// KnownFlowUsage reports flow handles currently retained by userspace. Kernel
-// entries created before userspace observes them are intentionally excluded;
-// pressure and flow events trigger bounded orphan scans for those entries.
+// KnownFlowUsage reports flows userspace holds or that wait out their release
+// grace. Kernel entries created before userspace observes them are
+// intentionally excluded; pressure and flow events trigger bounded orphan
+// scans for those entries.
 func (b *SharedPacketRewriteBackend) KnownFlowUsage() MapUsage {
 	if b == nil {
 		return MapUsage{}
@@ -487,7 +488,7 @@ func (b *SharedPacketRewriteBackend) KnownFlowUsage() MapUsage {
 	b.flowAccess.Lock()
 	defer b.flowAccess.Unlock()
 	return MapUsage{
-		Entries:  uint32(len(b.flowReferences) + len(b.flowReleases)),
+		Entries:  uint32(len(b.flows)),
 		Capacity: b.mapCapacity.Proxy,
 	}
 }
@@ -535,11 +536,11 @@ func (b *SharedPacketRewriteBackend) Close() error {
 	b.includeSourceMAC = nil
 	b.excludeSourceMAC = nil
 	b.flowAccess.Lock()
-	clear(b.flowReferences)
-	clear(b.flowReleases)
-	b.flowReferences = nil
-	b.flowReleases = nil
-	b.flowReleaseDeadline = time.Time{}
+	clear(b.flows)
+	b.flows = nil
+	b.flowsPeak = 0
+	b.flowReleaseQueue = sharedFlowReleaseQueue{}
+	b.flowUsageWakeLevel = 0
 	b.flowAccess.Unlock()
 	b.flowSweepScratch = mapScanScratch[sharedNetworkOriginalKey, sharedNetworkTokenValue]{}
 	b.flowSweepCandidates = nil
