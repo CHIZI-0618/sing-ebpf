@@ -266,6 +266,34 @@ func addRouteTestAddress(t *testing.T, link netlink.Link, cidr string) {
 	if err = netlink.AddrAdd(link, address); err != nil {
 		t.Fatalf("add %s: %v", cidr, err)
 	}
+	if address.IP.To4() == nil {
+		waitRouteTestLocalAddress(t, address.IP)
+	}
+}
+
+// waitRouteTestLocalAddress waits for the local route of an IPv6 address. The
+// kernel installs it some time after accepting the address, and until then a
+// reply to the address leaves through the uplink instead of being looped back.
+func waitRouteTestLocalAddress(t *testing.T, address net.IP) {
+	t.Helper()
+	filter := &netlink.Route{
+		Table: unix.RT_TABLE_LOCAL,
+		Dst:   &net.IPNet{IP: address, Mask: net.CIDRMask(128, 128)},
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		routes, err := netlink.RouteListFiltered(unix.AF_INET6, filter, netlink.RT_FILTER_TABLE|netlink.RT_FILTER_DST)
+		if err != nil {
+			t.Fatalf("list the local routes of %s: %v", address, err)
+		}
+		if len(routes) != 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the kernel installed no local route for %s", address)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func replaceRouteTestAddress(t *testing.T, link netlink.Link, previous, next string) {
