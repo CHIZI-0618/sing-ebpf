@@ -23,12 +23,14 @@ func (s *tcAssignmentStore) reset() {
 	s.sweepRemoved = 0
 	s.sweepScratch = mapScanScratch[tcAssignKey, TCAssignment]{}
 	s.candidates = nil
+	s.releaseAccess.Lock()
+	s.tcReleaseQueue = tcReleaseQueue[tcReleasedAssignment]{}
+	s.releaseAccess.Unlock()
 }
 
 func (s *tcReturnStore) reset() {
 	s.references = nil
-	s.released = nil
-	s.releasedHead = 0
+	s.tcReleaseQueue = tcReleaseQueue[tcReleasedReturn]{}
 	s.sweepRemoved = 0
 	s.sweepScratch = mapScanScratch[tcAssignKey, tcReturnValue]{}
 	s.fragmentScratch = mapScanScratch[tcAssignKey, tcReturnValue]{}

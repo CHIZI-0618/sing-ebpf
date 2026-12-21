@@ -91,10 +91,11 @@ type TCFlowSweepResult struct {
 	Missing          uint32
 	Superseded       uint32
 	InFlight         uint32
-	// ReleasedPending counts return routes whose consumers are gone and that
-	// wait for the release grace. ReleasedDue is how long until the oldest of
-	// them can be reclaimed, so a caller can run its next pass then instead of
-	// after a full cooldown. Zero with pending routes means due now.
+	// ReleasedPending counts the assignments or the return routes, whichever
+	// are more, whose consumers are gone and that wait for the release grace.
+	// ReleasedDue is how long until the oldest of either can be reclaimed, so
+	// a caller can run its next pass then instead of after a full cooldown.
+	// Zero with pending records means due now.
 	ReleasedPending uint32
 	ReleasedDue     time.Duration
 }
@@ -125,7 +126,19 @@ type tcAssignmentStore struct {
 	sweepRemoved uint32
 	sweepScratch mapScanScratch[tcAssignKey, TCAssignment]
 	candidates   []tcAssignmentSweepEntry
+
+	releaseAccess sync.Mutex
+	tcReleaseQueue[tcReleasedAssignment]
 }
+
+// tcReleasedAssignment names an incarnation that its session released.
+type tcReleasedAssignment struct {
+	key        tcAssignKey
+	generation uint64
+	releasedNS uint64
+}
+
+func (r tcReleasedAssignment) releasedAt() uint64 { return r.releasedNS }
 
 func makeTCAssignKey(protocol uint8, source, destination netip.AddrPort, interfaceIndex uint32) (tcAssignKey, error) {
 	var key tcAssignKey
@@ -220,13 +233,13 @@ func (b *TCBackend) RemoveAssignmentIfMatch(protocol uint8, source, destination 
 		return false, E.New("TC assignment claim map is unavailable")
 	}
 	claim := tcAssignmentClaim{SocketCookie: current.SocketCookie, Generation: current.Generation, State: tcAssignmentClaimRetire}
-	if err = claimMap.Update(&key, &claim, CiliumEBPF.UpdateNoExist); err != nil {
+	if err = updateMapWithFlags(claimMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&claim), bpfNoExist); err != nil {
 		if errors.Is(err, unix.EEXIST) {
 			return false, nil
 		}
 		return false, err
 	}
-	defer claimMap.Delete(&key)
+	defer deleteMap(claimMap.FD(), unsafe.Pointer(&key))
 	var fenced TCAssignment
 	if err = lookupMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&fenced)); err != nil {
 		if errors.Is(err, unix.ENOENT) {
@@ -245,6 +258,10 @@ func (b *TCBackend) RemoveAssignmentIfMatch(protocol uint8, source, destination 
 		}
 		return false, err
 	}
+	store := &b.flowStore.assignment
+	store.releaseAccess.Lock()
+	store.queueReleasedLocked(tcReleasedAssignment{key: key, generation: fenced.Generation, releasedNS: fenced.LastSeenNS}, store.capacity)
+	store.releaseAccess.Unlock()
 	return true, nil
 }
 
@@ -270,6 +287,127 @@ func (b *TCBackend) assignmentReclaimable(value TCAssignment, staleBefore, relea
 	return value.LastSeenNS != 0 && value.LastSeenNS <= staleBefore
 }
 
+// removeReclaimableAssignment deletes candidate unless its record changed or
+// was used since it was found. Caller holds b.access and the sweep lock.
+func (b *TCBackend) removeReclaimableAssignment(candidate tcAssignmentSweepEntry, staleBefore, releasedBefore uint64, result *TCFlowSweepResult) (bool, error) {
+	var err error
+	var current TCAssignment
+	if err = lookupMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&candidate.key), unsafe.Pointer(&current)); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			result.Missing++
+			return false, nil
+		}
+		result.Failure = TCFlowSweepFailureLookup
+		return false, err
+	}
+	if current.Generation != candidate.value.Generation || !sameTCAssignment(current, candidate.value) {
+		result.Superseded++
+		return false, nil
+	}
+	return b.removeCurrentAssignment(candidate.key, current, staleBefore, releasedBefore, result)
+}
+
+// removeCurrentAssignment is removeReclaimableAssignment for a record that was
+// just read.
+func (b *TCBackend) removeCurrentAssignment(key tcAssignKey, current TCAssignment, staleBefore, releasedBefore uint64, result *TCFlowSweepResult) (bool, error) {
+	if !b.assignmentReclaimable(current, staleBefore, releasedBefore) {
+		result.InFlight++
+		return false, nil
+	}
+	claimMap := b.runtime.maps["tc_assignment_claim"]
+	claim := tcAssignmentClaim{SocketCookie: current.SocketCookie, Generation: current.Generation, State: tcAssignmentClaimRetire}
+	var err error
+	if claimErr := updateMapWithFlags(claimMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&claim), bpfNoExist); claimErr != nil {
+		if errors.Is(claimErr, unix.EEXIST) {
+			result.InFlight++
+			return false, nil
+		}
+		result.Failure = TCFlowSweepFailureLookup
+		return false, claimErr
+	}
+	var fenced TCAssignment
+	if err = lookupMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&fenced)); err != nil {
+		_ = deleteMap(claimMap.FD(), unsafe.Pointer(&key))
+		if errors.Is(err, unix.ENOENT) {
+			result.Missing++
+			return false, nil
+		}
+		result.Failure = TCFlowSweepFailureLookup
+		return false, err
+	}
+	// The release mark is part of this check: a packet that republished
+	// a released record cleared it with a new generation.
+	if !sameTCAssignment(fenced, current) || fenced.NetworkGeneration != current.NetworkGeneration ||
+		!b.assignmentReclaimable(fenced, staleBefore, releasedBefore) {
+		_ = deleteMap(claimMap.FD(), unsafe.Pointer(&key))
+		result.InFlight++
+		return false, nil
+	}
+	if err = deleteMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key)); err != nil && !errors.Is(err, unix.ENOENT) {
+		_ = deleteMap(claimMap.FD(), unsafe.Pointer(&key))
+		result.Failure = TCFlowSweepFailureDelete
+		return false, err
+	}
+	lookupKey := key
+	lookupKey.InterfaceIndex = 0
+	_ = deleteMap(b.flowStore.assignment.udpLookupFD, unsafe.Pointer(&lookupKey))
+	_ = deleteMap(claimMap.FD(), unsafe.Pointer(&key))
+	result.Removed++
+	return true, nil
+}
+
+// reclaimReleasedAssignments removes assignments whose session closed and whose
+// grace has passed. It reports whether due records remain after the budget.
+// Caller holds b.access and the sweep lock.
+func (b *TCBackend) reclaimReleasedAssignments(now, staleBefore, releasedBefore uint64, grace time.Duration, budget uint32, result *TCFlowSweepResult) (bool, error) {
+	store := &b.flowStore.assignment
+	due := false
+	for processed := uint32(0); ; processed++ {
+		store.releaseAccess.Lock()
+		if processed >= budget {
+			due = store.releasedDueLocked(now, uint64(grace))
+			store.releaseAccess.Unlock()
+			break
+		}
+		entry, loaded := store.nextDueReleasedLocked(now, uint64(grace))
+		store.releaseAccess.Unlock()
+		if !loaded {
+			break
+		}
+		var current TCAssignment
+		if err := lookupMap(store.mapFD, unsafe.Pointer(&entry.key), unsafe.Pointer(&current)); errors.Is(err, unix.ENOENT) {
+			continue
+		} else if err != nil {
+			result.Failure = TCFlowSweepFailureLookup
+			return false, err
+		}
+		// A packet that republished the record gave it a new generation and
+		// a session of its own.
+		if current.Generation != entry.generation || current.NetworkGeneration&tcAssignmentReleased == 0 {
+			continue
+		}
+		if _, err := b.removeCurrentAssignment(entry.key, current, staleBefore, releasedBefore, result); err != nil {
+			return false, err
+		}
+	}
+	store.releaseAccess.Lock()
+	result.recordReleased(store.pendingLocked(), store.oldestDueLocked(now, uint64(grace)))
+	store.releaseAccess.Unlock()
+	return due, nil
+}
+
+// releasedGraces returns how long released return routes and assignments stay.
+func (b *TCBackend) releasedGraces() (returns, assignments time.Duration) {
+	capacity := b.flowStore.assignment.capacity
+	b.flowStore.returns.access.Lock()
+	returns = tcReleaseGrace(tcReleasedReturnGrace, b.flowStore.returns.pendingLocked(), capacity)
+	b.flowStore.returns.access.Unlock()
+	b.flowStore.assignment.releaseAccess.Lock()
+	assignments = tcReleaseGrace(tcReleasedAssignmentGrace, b.flowStore.assignment.pendingLocked(), capacity)
+	b.flowStore.assignment.releaseAccess.Unlock()
+	return returns, assignments
+}
+
 // SweepFlows performs a bounded cleanup pass for TC assignments and then
 // delegates return-route and fragment cleanup to the paired stores.
 func (b *TCBackend) SweepFlows(maxIdle time.Duration, fallbackBudget uint32) (TCFlowSweepResult, error) {
@@ -290,7 +428,15 @@ func (b *TCBackend) SweepFlows(maxIdle time.Duration, fallbackBudget uint32) (TC
 	result := TCFlowSweepResult{Usage: MapUsage{Capacity: b.flowStore.assignment.capacity}, FailureMap: "sb_tc_assign"}
 	now := monotonicNowNS()
 	staleBefore := now - min(now, uint64(maxIdle))
-	releasedBefore := now - min(now, uint64(tcReleasedAssignmentGrace))
+	returnGrace, assignmentGrace := b.releasedGraces()
+	releasedBefore := now - min(now, uint64(assignmentGrace))
+	// Released records are reclaimed first, in release order: the scan below
+	// covers a bounded part of the map per pass, and short UDP flows can end
+	// faster than it gets around to them.
+	releasesPending, err := b.reclaimReleasedAssignments(now, staleBefore, releasedBefore, assignmentGrace, fallbackBudget*8, &result)
+	if err != nil {
+		return result, err
+	}
 	b.flowStore.assignment.candidates = b.flowStore.assignment.candidates[:0]
 	scan, err := b.flowStore.assignment.sweepScratch.scan(b.runtime.maps["tc_assignment"], b.flowStore.assignment.capacity, fallbackBudget,
 		func(key tcAssignKey, value TCAssignment) {
@@ -303,74 +449,27 @@ func (b *TCBackend) SweepFlows(maxIdle time.Duration, fallbackBudget uint32) (TC
 		return result, err
 	}
 	result.Scanned, result.Complete = scan.Scanned, scan.Complete
+	assignmentsComplete := scan.Complete
+	result.Complete = result.Complete && !releasesPending
 	if scan.Restarted {
 		b.flowStore.assignment.sweepRemoved = 0
 	}
 	for _, candidate := range b.flowStore.assignment.candidates {
-		var current TCAssignment
-		if err = lookupMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&candidate.key), unsafe.Pointer(&current)); err != nil {
-			if errors.Is(err, unix.ENOENT) {
-				result.Missing++
-				continue
-			}
-			result.Failure = TCFlowSweepFailureLookup
+		removed, err := b.removeReclaimableAssignment(candidate, staleBefore, releasedBefore, &result)
+		if err != nil {
 			return result, err
 		}
-		if current.Generation != candidate.value.Generation || !sameTCAssignment(current, candidate.value) {
-			result.Superseded++
-			continue
+		if removed {
+			b.flowStore.assignment.sweepRemoved++
 		}
-		if !b.assignmentReclaimable(current, staleBefore, releasedBefore) {
-			result.InFlight++
-			continue
-		}
-		claimMap := b.runtime.maps["tc_assignment_claim"]
-		claim := tcAssignmentClaim{SocketCookie: candidate.value.SocketCookie, Generation: candidate.value.Generation, State: tcAssignmentClaimRetire}
-		if claimErr := claimMap.Update(&candidate.key, &claim, CiliumEBPF.UpdateNoExist); claimErr != nil {
-			if errors.Is(claimErr, unix.EEXIST) {
-				result.InFlight++
-				continue
-			}
-			result.Failure = TCFlowSweepFailureLookup
-			return result, claimErr
-		}
-		var fenced TCAssignment
-		if err = lookupMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&candidate.key), unsafe.Pointer(&fenced)); err != nil {
-			_ = claimMap.Delete(&candidate.key)
-			if errors.Is(err, unix.ENOENT) {
-				result.Missing++
-				continue
-			}
-			result.Failure = TCFlowSweepFailureLookup
-			return result, err
-		}
-		// The release mark is part of this check: a packet that republished
-		// a released record cleared it with a new generation.
-		if !sameTCAssignment(fenced, current) || fenced.NetworkGeneration != current.NetworkGeneration ||
-			!b.assignmentReclaimable(fenced, staleBefore, releasedBefore) {
-			_ = claimMap.Delete(&candidate.key)
-			result.InFlight++
-			continue
-		}
-		if err = deleteMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&candidate.key)); err != nil && !errors.Is(err, unix.ENOENT) {
-			_ = claimMap.Delete(&candidate.key)
-			result.Failure = TCFlowSweepFailureDelete
-			return result, err
-		}
-		lookupKey := candidate.key
-		lookupKey.InterfaceIndex = 0
-		_ = deleteMap(b.flowStore.assignment.udpLookupFD, unsafe.Pointer(&lookupKey))
-		_ = claimMap.Delete(&candidate.key)
-		result.Removed++
-		b.flowStore.assignment.sweepRemoved++
 	}
-	if result.Complete {
+	if assignmentsComplete {
 		result.Usage.Entries = scan.Entries - min(scan.Entries, b.flowStore.assignment.sweepRemoved)
 		b.flowStore.assignment.sweepRemoved = 0
 		result.UsageKnown = true
 		result.Pressure = uint64(result.Usage.Entries)*100 >= uint64(result.Usage.Capacity)*70
 	}
-	if err = b.sweepReturnRoutesLocked(max(maxIdle, time.Second), fallbackBudget, &result); err != nil {
+	if err = b.sweepReturnRoutesLocked(max(maxIdle, time.Second), returnGrace, fallbackBudget, &result); err != nil {
 		return result, err
 	}
 	if result.Failure == "" {

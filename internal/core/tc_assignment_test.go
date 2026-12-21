@@ -616,3 +616,55 @@ func TestSweepFlowsPreservesReturnFailureMap(t *testing.T) {
 		t.Fatalf("sweep failure = %+v, want closed sb_tc_return", result)
 	}
 }
+
+// TestSweepFlowsReclaimsReleasedAssignmentsInOnePass covers short UDP flows
+// that end faster than the bounded map scan gets around to them: their records
+// piled up until the map was full and every new flow was refused.
+func TestSweepFlowsReclaimsReleasedAssignmentsInOnePass(t *testing.T) {
+	const flows, budget = 24, 4
+	backend := newTestAssignmentBackend(t)
+	backend.flowStore.assignment.capacity = 64
+	destination := netip.MustParseAddrPort("1.1.1.1:443")
+	for index := range uint16(flows) {
+		source := netip.AddrPortFrom(netip.MustParseAddr("192.0.2.10"), 53000+index)
+		expected := TCAssignment{SocketCookie: 0x5000 + uint64(index), InterfaceIndex: 17, Path: TCPathShared, Generation: 1, LastSeenNS: monotonicNowNS()}
+		writeTestAssignment(t, backend, ProtocolUDP, source, destination, 17, expected)
+		if removed, err := backend.RemoveAssignmentIfMatch(ProtocolUDP, source, destination, 17, expected); err != nil || !removed {
+			t.Fatalf("release %d: removed=%v err=%v", index, removed, err)
+		}
+	}
+	result, err := backend.SweepFlows(time.Hour, budget)
+	if err != nil || result.Removed != 0 {
+		t.Fatalf("released assignments reclaimed within their grace: %+v err=%v", result, err)
+	}
+	if result.ReleasedPending != flows || result.ReleasedDue <= 0 || result.ReleasedDue > tcReleasedBusyGrace {
+		t.Fatalf("pending %d due %s, want %d within the busy grace", result.ReleasedPending, result.ReleasedDue, flows)
+	}
+	time.Sleep(tcReleasedBusyGrace + 10*time.Millisecond)
+	if result, err = backend.SweepFlows(time.Hour, budget); err != nil || result.Removed != flows {
+		t.Fatalf("one pass removed %d of %d released assignments: %+v err=%v", result.Removed, flows, result, err)
+	}
+	if result.ReleasedPending != 0 {
+		t.Fatalf("%d releases still pending", result.ReleasedPending)
+	}
+}
+
+func TestTCReleaseGraceShortensUnderLoad(t *testing.T) {
+	for _, test := range []struct {
+		pending  int
+		capacity uint32
+		want     time.Duration
+	}{
+		{0, 32768, tcReleasedReturnGrace},
+		{8191, 32768, tcReleasedReturnGrace},
+		{8192, 32768, tcReleasedBusyGrace},
+		{1 << 20, 0, tcReleasedReturnGrace},
+	} {
+		if grace := tcReleaseGrace(tcReleasedReturnGrace, test.pending, test.capacity); grace != test.want {
+			t.Fatalf("%d of %d pending: grace %s, want %s", test.pending, test.capacity, grace, test.want)
+		}
+	}
+	if tcReleasedBusyGrace <= time.Second {
+		t.Fatal("records in use are refreshed once a second and would look quiet")
+	}
+}

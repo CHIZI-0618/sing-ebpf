@@ -54,7 +54,7 @@ func TestTCReturnRouteLifetimeIntegration(t *testing.T) {
 		t.Fatal("full HASH admitted an extra route")
 	}
 	result := TCFlowSweepResult{Complete: true, UsageKnown: true}
-	if err = b.sweepReturnRoutesLocked(time.Nanosecond, 16, &result); err != nil {
+	if err = b.sweepReturnRoutesLocked(time.Nanosecond, tcReleasedReturnGrace, 16, &result); err != nil {
 		t.Fatal(err)
 	}
 	if result.ReturnRemoved != 0 || result.ReturnUsage.Entries != 2 || !result.Pressure {
@@ -63,7 +63,7 @@ func TestTCReturnRouteLifetimeIntegration(t *testing.T) {
 	second.Release()
 	alias.Release()
 	result = TCFlowSweepResult{Complete: true, UsageKnown: true}
-	if err = b.sweepReturnRoutesLocked(time.Nanosecond, 16, &result); err != nil {
+	if err = b.sweepReturnRoutesLocked(time.Nanosecond, tcReleasedReturnGrace, 16, &result); err != nil {
 		t.Fatal(err)
 	}
 	if result.ReturnRemoved != 2 {
@@ -140,7 +140,7 @@ func TestTCReleasedReturnRouteReclaimIntegration(t *testing.T) {
 	sweep := func() TCFlowSweepResult {
 		t.Helper()
 		result := TCFlowSweepResult{Complete: true, UsageKnown: true}
-		if err := b.sweepReturnRoutesLocked(time.Hour, 16, &result); err != nil {
+		if err := b.sweepReturnRoutesLocked(time.Hour, tcReleasedReturnGrace, 16, &result); err != nil {
 			t.Fatal(err)
 		}
 		return result
