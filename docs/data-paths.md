@@ -212,6 +212,19 @@ does not delete the UDP mirror or the return route. SYN retransmission,
 concurrent publication and network-generation changes have separate tests.
 `tcp_assignment_consume` is verified only by a real operation.
 
+Closing a consumer session releases its UDP assignment instead of deleting
+it. The record stays readable for datagrams delivered before the close, and
+its release mark makes the next packet of the tuple republish it under a new
+generation; maintenance reclaims a record that stays released for two seconds.
+A deletion at close lost a reopening session's first datagram, and the
+kernel's one-second activity coalescing cannot reveal such a packet to a
+delayed delete. Packets that find a userspace retirement claim, a sibling CPU
+publishing the same socket's tuple, or a retiring return route are delivered
+rather than dropped: the TC listener lookup does not depend on the UDP mirror,
+and a retiring route is replaced by a new incarnation that the reclaimer's
+generation recheck leaves alone. Steady UDP packets consult the claim map only
+when they refresh the activity stamp, at most once per second per flow.
+
 Consumers retain generation-bearing return handles for live sessions and UDP
 reply aliases. Maintenance skips referenced records and reclaims idle orphans.
 Releasing the last handle retains an activity grace for FIN/ACK and in-flight
