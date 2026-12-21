@@ -222,6 +222,7 @@ NOINLINE int redirect_isolated(struct __sk_buff *skb, const struct sb_tc_control
     lookup_key.interface_index = 0U;
     if (udp_flow && map_update(&tc_udp_lookup, &lookup_key, &assignment, BPF_ANY) != 0) {
         map_delete(&tc_assignment_claim, flow);
+        increment_stat(SB_TC_STAT_ASSIGNMENT_UPDATE_FAILURE);
         return deliver_isolated(skb, control, ethernet, false);
     }
     if (map_update(&tc_assignment, flow, &assignment, BPF_ANY) != 0) {
@@ -321,20 +322,18 @@ int sing_ebpf_tc_isolated_delivery_udp_direct(struct __sk_buff *skb) {
 }
 
 // Native netkit runs before the packet crosses the namespace boundary.
-// Socket assignment must therefore wait for the peer namespace's SK_LOOKUP.
+// Socket assignment must therefore wait for the peer namespace's SK_LOOKUP,
+// which hands every datagram and connection from this device to the listener of
+// its protocol. It needs no per-flow record, so unlike the paths above this one
+// has no use for the UDP marker: a datagram whose record another one of the
+// same flow is still publishing, or whose record could not be mirrored, is
+// delivered like the rest. Dropping it lost one of two datagrams that opened a
+// flow at the same time. Only the selecting programs set the magic, after they
+// parsed the packet, so there is nothing left to parse here either.
 SEC("classifier/isolated_netkit_delivery")
 int sing_ebpf_netkit_delivery(struct __sk_buff *skb) {
     const struct sb_tc_control *control = load_control();
     if (control == 0 || control->enabled == 0U || skb->cb[0] != SB_TC_DELIVERY_MAGIC)
-        return TC_ACT_SHOT;
-    struct sb_tc_assign_key flow;
-    __u8 mac[6];
-    if (parse_flow(skb, control, SB_TC_FLAG_LOCAL_IPV6 | SB_TC_FLAG_SHARED_IPV6,
-            true, false, &flow, mac, 0) != SB_TC_PARSE_FLOW) return TC_ACT_SHOT;
-    // A failed UDP mirror publication takes the legacy direct-lookup path.
-    // Native transmit cannot run that lookup in the peer namespace: fail closed
-    // rather than delivering a datagram whose assignment was not published.
-    if (flow.protocol == IPPROTO_UDP_VALUE && skb->cb[1] != SB_TC_DELIVERY_UDP_LOOKUP)
         return TC_ACT_SHOT;
     skb->cb[0] = 0U;
     skb->cb[1] = 0U;

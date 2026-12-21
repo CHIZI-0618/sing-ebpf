@@ -75,6 +75,11 @@ case "$(uname -r)" in
     fi
     run_required .kernel-tests/runtime.test '^TestTCNetkit(Setup|Hook)FallbackIntegration$'
     run_required .kernel-tests/runtime.test '^TestTCIsolatedRoundTripIntegration$/^raw_ip=/^shared=/^ipv6=/^mptcp=false$'
+    # The first datagrams of a flow that arrive together: once with the race
+    # forced, and once as a burst of real ones, none of which may be lost.
+    run_required .kernel-tests/runtime.test '^TestTCIsolatedUDPUnpublishedDatagramIntegration$'
+    SING_EBPF_UDP_STRESS=1 SING_EBPF_UDP_STRESS_BURST=1 SING_EBPF_UDP_STRESS_STRICT=1 SING_EBPF_UDP_STRESS_FLOWS=4000 \
+      run_required .kernel-tests/runtime.test '^TestTCIsolatedUDPNewFlowStressIntegration$'
     result=0
     .kernel-tests/core.test -test.v | tee .kernel-tests/core.log || result=$?
     .kernel-tests/runtime.test -test.v | tee .kernel-tests/runtime.log || result=$?

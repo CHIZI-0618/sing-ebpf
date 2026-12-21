@@ -68,6 +68,24 @@ jobs:
               -tags with_ebpf,ebpf_integration \
               ./... 2>&1 | tee verifier.log
 
+      - name: Lose no datagram of new UDP flows
+        shell: bash
+        run: |
+          set -euo pipefail
+          for per_socket in 1 3; do
+            sudo env \
+              "PATH=$PATH" \
+              SING_EBPF_INTEGRATION=1 \
+              SING_EBPF_UDP_STRESS=1 \
+              SING_EBPF_UDP_STRESS_BURST=1 \
+              SING_EBPF_UDP_STRESS_STRICT=1 \
+              SING_EBPF_UDP_STRESS_FLOWS=10000 \
+              SING_EBPF_UDP_STRESS_PER_SOCKET=$per_socket \
+              go test -v -count=1 -timeout 5m \
+                -tags with_ebpf,ebpf_integration \
+                -run '^TestTCIsolatedUDPNewFlowStressIntegration$' ./runtime
+          done
+
       - name: Upload verifier log
         if: always()
         uses: actions/upload-artifact@v7.0.2
