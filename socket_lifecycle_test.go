@@ -7,7 +7,11 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
+	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
 
@@ -109,5 +113,68 @@ func TestRegisterPacketConnAfterSuccessfulBind(t *testing.T) {
 	_ = conn.Close()
 	if r.closed != 1 {
 		t.Fatal("packet socket unregister is not idempotent")
+	}
+}
+
+// A registered packet socket must keep sing's batched datagram I/O. Wrapped
+// as a plain net.PacketConn it hid SyscallConn, and the relay sent and
+// received one datagram per syscall in both directions.
+func TestRegisteredPacketConnKeepsBatchedIO(t *testing.T) {
+	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	r := &lifecycleTestRegistry{cleanup: true}
+	conn := BindSocketPacketConn(r, socket)
+	defer conn.Close()
+	packetConn := bufio.NewPacketConn(conn)
+	if packetConn != conn {
+		t.Fatalf("sing re-wrapped the registered socket as %T", packetConn)
+	}
+	writer, created := bufio.CreatePacketBatchWriter(packetConn)
+	if !created {
+		t.Fatal("registered socket has no batch writer")
+	}
+	if _, created = bufio.CreatePacketBatchReadWaiter(packetConn); !created {
+		t.Fatal("registered socket has no batch read waiter")
+	}
+	destination := M.SocksaddrFromNet(peer.LocalAddr())
+	if err = writer.WritePacketBatch(
+		[]*buf.Buffer{buf.As([]byte("a")).ToOwned(), buf.As([]byte("b")).ToOwned()},
+		[]M.Socksaddr{destination, destination},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err = peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	packet := make([]byte, 16)
+	for range 2 {
+		if _, _, err = peer.ReadFrom(packet); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response := buf.As([]byte("reply")).ToOwned()
+	if _, err = peer.WriteTo(response.Bytes(), conn.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	response.Release()
+	if err = conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	received := buf.NewPacket()
+	defer received.Release()
+	if _, err = packetConn.ReadPacket(received); err != nil || string(received.Bytes()) != "reply" {
+		t.Fatalf("ReadPacket = %q, %v", received.Bytes(), err)
+	}
+	_ = conn.Close()
+	if r.closed != 1 {
+		t.Fatal("closing the registered socket did not unregister it")
 	}
 }
