@@ -126,10 +126,22 @@ func claimSharedRewriteLocalnet(interfaceName string, lease **ownership.Instance
 		restore = (*lease).Value()
 	default:
 		restore = inheritedTCSysctlRestore(key)
+		if restore == tcSysctlLeaseNoRestore {
+			if recorded, recordErr := localnetRestoreRecorded(interfaceName); recordErr != nil {
+				return recordErr
+			} else if recorded {
+				restore = "0"
+			}
+		}
+	}
+	if changed {
+		if err = recordLocalnetRestore(interfaceName); err != nil {
+			return E.Errors(err, restoreSharedRewriteLocalnet(interfaceName))
+		}
 	}
 	if err = renewTCSysctlLease(key, lease, restore); err != nil {
 		if changed && *lease == nil {
-			return E.Errors(err, restoreSharedRewriteLocalnet(interfaceName))
+			return E.Errors(err, forgetLocalnetRestore(interfaceName), restoreSharedRewriteLocalnet(interfaceName))
 		}
 		return err
 	}
@@ -150,6 +162,9 @@ func releaseSharedRewriteLocalnet(interfaceName string, lease **ownership.Instan
 	defer mutex.Close()
 	if (*lease).Value() != tcSysctlLeaseNoRestore && lastTCSysctlLease(key, *lease) {
 		if err = restoreSharedRewriteLocalnet(interfaceName); err != nil {
+			return err
+		}
+		if err = forgetLocalnetRestore(interfaceName); err != nil {
 			return err
 		}
 	}
