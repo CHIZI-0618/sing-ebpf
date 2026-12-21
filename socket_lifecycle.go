@@ -6,6 +6,11 @@ import (
 	"net"
 	"sync"
 	"syscall"
+
+	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
 )
 
 // SocketRegistry is the socket owner's wire contract. It exposes no maps,
@@ -92,7 +97,12 @@ func BindSocketPacketConn(registry SocketRegistry, conn net.PacketConn) net.Pack
 	if err != nil {
 		return conn
 	}
-	return &registeredPacketConn{PacketConn: conn, raw: raw, cleanup: SocketCleanup(registry, raw)}
+	return &registeredPacketConn{
+		PacketConn: conn,
+		packet:     bufio.NewPacketConn(conn),
+		raw:        raw,
+		cleanup:    SocketCleanup(registry, raw),
+	}
 }
 
 type registeredConn struct {
@@ -118,12 +128,25 @@ func (c *registeredConn) Upstream() any                         { return c.Conn 
 func (c *registeredConn) ReaderReplaceable() bool               { return true }
 func (c *registeredConn) WriterReplaceable() bool               { return true }
 
+// registeredPacketConn is a sing NetPacketConn itself. Left a plain
+// net.PacketConn, sing wraps it in a generic packet conn that hides SyscallConn,
+// and the relay then falls back to one sendto/recvfrom per datagram in both
+// directions instead of batched sendmmsg/recvmmsg with UDP GSO.
 type registeredPacketConn struct {
 	net.PacketConn
+	packet  N.NetPacketConn
 	raw     syscall.RawConn
 	cleanup func()
 	once    sync.Once
 	err     error
+}
+
+func (c *registeredPacketConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
+	return c.packet.ReadPacket(buffer)
+}
+
+func (c *registeredPacketConn) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
+	return c.packet.WritePacket(buffer, destination)
 }
 
 func (c *registeredPacketConn) Close() error {
@@ -141,4 +164,8 @@ func (c *registeredPacketConn) Upstream() any                         { return c
 func (c *registeredPacketConn) ReaderReplaceable() bool               { return true }
 func (c *registeredPacketConn) WriterReplaceable() bool               { return true }
 
-var _ SocketRegistry = (*SelfBypass)(nil)
+var (
+	_ SocketRegistry  = (*SelfBypass)(nil)
+	_ N.NetPacketConn = (*registeredPacketConn)(nil)
+	_ syscall.Conn    = (*registeredPacketConn)(nil)
+)
