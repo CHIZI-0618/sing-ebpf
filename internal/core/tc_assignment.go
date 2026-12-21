@@ -60,6 +60,13 @@ const tcAssignmentReleased uint32 = ^networkGenerationMask
 
 const tcReleasedAssignmentGrace = 2 * time.Second
 
+// Publishing a record takes the kernel about a microsecond, or as long as the
+// processor doing it is taken away.
+const (
+	tcAssignmentPublishChecks   = 10
+	tcAssignmentPublishInterval = 20 * time.Microsecond
+)
+
 type TCAssignment struct {
 	SocketCookie      uint64
 	LastSeenNS        uint64
@@ -126,6 +133,8 @@ type tcAssignmentStore struct {
 	sweepRemoved uint32
 	sweepScratch mapScanScratch[tcAssignKey, TCAssignment]
 	candidates   []tcAssignmentSweepEntry
+	// removeAccess is held while a record is out of its map to be checked.
+	removeAccess sync.Mutex
 
 	releaseAccess sync.Mutex
 	tcReleaseQueue[tcReleasedAssignment]
@@ -182,6 +191,9 @@ func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.A
 			unsafe.Pointer(&key), unsafe.Pointer(&assignment))
 	} else {
 		err = lookupMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&assignment))
+		if errors.Is(err, unix.ENOENT) {
+			err = b.lookupUnsettledAssignment(key, &assignment)
+		}
 	}
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
@@ -201,6 +213,33 @@ func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.A
 		_ = deleteMap(b.flowStore.assignment.udpLookupFD, unsafe.Pointer(&lookupKey))
 	}
 	return assignment, nil
+}
+
+// lookupUnsettledAssignment looks again for a record that was missing. A
+// datagram can be read before its record is there: one of two that open a flow
+// at the same time is delivered while the other still publishes the record, and
+// maintenance takes a record out of the map for a moment to check it.
+func (b *TCBackend) lookupUnsettledAssignment(key tcAssignKey, assignment *TCAssignment) error {
+	store := &b.flowStore.assignment
+	// Taking the lock waits for a removal in progress.
+	store.removeAccess.Lock()
+	store.removeAccess.Unlock() //nolint:staticcheck
+	claimMap := b.runtime.maps["tc_assignment_claim"]
+	for range tcAssignmentPublishChecks {
+		// The claim is read first: once it is gone, the record is final.
+		publishing := false
+		if claimMap != nil {
+			var claim tcAssignmentClaim
+			publishing = lookupMap(claimMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&claim)) == nil &&
+				claim.State == tcAssignmentClaimPublish
+		}
+		err := lookupMap(store.mapFD, unsafe.Pointer(&key), unsafe.Pointer(assignment))
+		if !publishing || !errors.Is(err, unix.ENOENT) {
+			return err
+		}
+		time.Sleep(tcAssignmentPublishInterval)
+	}
+	return unix.ENOENT
 }
 
 // RemoveAssignmentIfMatch releases one assignment only when its incarnation
@@ -315,6 +354,18 @@ func (b *TCBackend) removeCurrentAssignment(key tcAssignKey, current TCAssignmen
 		return false, nil
 	}
 	claimMap := b.runtime.maps["tc_assignment_claim"]
+	if b.flowStore.assignment.consumeMode.Load() != mapLookupAndDeleteUnsupported {
+		var publishing tcAssignmentClaim
+		if lookupMap(claimMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&publishing)) == nil {
+			result.InFlight++
+			return false, nil
+		}
+		if removed, handled, err := b.takeAssignment(key, current, staleBefore, releasedBefore, result); handled {
+			return removed, err
+		}
+	}
+	// Without an atomic removal the record is fenced instead. A packet that
+	// arrives meanwhile is delivered, but cannot publish its record.
 	claim := tcAssignmentClaim{SocketCookie: current.SocketCookie, Generation: current.Generation, State: tcAssignmentClaimRetire}
 	var err error
 	if claimErr := updateMapWithFlags(claimMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&claim), bpfNoExist); claimErr != nil {
@@ -354,6 +405,58 @@ func (b *TCBackend) removeCurrentAssignment(key tcAssignKey, current TCAssignmen
 	_ = deleteMap(claimMap.FD(), unsafe.Pointer(&key))
 	result.Removed++
 	return true, nil
+}
+
+// takeAssignment removes a record and its listener mirror by taking them out of
+// their maps, and puts back what a packet published since current was read. It
+// needs no claim, so that packet is never kept from publishing. handled is
+// false if the kernel cannot do it.
+func (b *TCBackend) takeAssignment(key tcAssignKey, current TCAssignment, staleBefore, releasedBefore uint64, result *TCFlowSweepResult) (removed, handled bool, err error) {
+	store := &b.flowStore.assignment
+	store.removeAccess.Lock()
+	defer store.removeAccess.Unlock()
+	var taken TCAssignment
+	consumed, err := consumeMapElement(&store.consumeMode, store.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&taken))
+	switch {
+	case errors.Is(err, unix.ENOENT):
+		result.Missing++
+		return false, true, nil
+	case err != nil:
+		result.Failure = TCFlowSweepFailureDelete
+		return false, true, err
+	case !consumed:
+		return false, false, nil
+	}
+	if !sameTCAssignment(taken, current) || taken.NetworkGeneration != current.NetworkGeneration ||
+		!b.assignmentReclaimable(taken, staleBefore, releasedBefore) {
+		result.InFlight++
+		return false, true, b.restoreAssignment(store.mapFD, key, taken, result)
+	}
+	if key.Protocol == ProtocolUDP {
+		mirrorKey := key
+		mirrorKey.InterfaceIndex = 0
+		var mirror TCAssignment
+		if consumed, _ = consumeMapElement(&store.consumeMode, store.udpLookupFD, unsafe.Pointer(&mirrorKey), unsafe.Pointer(&mirror)); consumed &&
+			mirror.Generation != taken.Generation {
+			// The mirror is published first; its record follows.
+			if err = b.restoreAssignment(store.udpLookupFD, mirrorKey, mirror, result); err != nil {
+				return false, true, err
+			}
+		}
+	}
+	result.Removed++
+	return true, true, nil
+}
+
+// restoreAssignment puts back a record that was taken, unless a packet already
+// published another.
+func (b *TCBackend) restoreAssignment(mapFD int, key tcAssignKey, value TCAssignment, result *TCFlowSweepResult) error {
+	err := updateMapWithFlags(mapFD, unsafe.Pointer(&key), unsafe.Pointer(&value), bpfNoExist)
+	if err != nil && !errors.Is(err, unix.EEXIST) {
+		result.Failure = TCFlowSweepFailureDelete
+		return err
+	}
+	return nil
 }
 
 // reclaimReleasedAssignments removes assignments whose session closed and whose

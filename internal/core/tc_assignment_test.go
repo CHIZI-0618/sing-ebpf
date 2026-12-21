@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -452,7 +454,8 @@ func TestSweepFlowsKeepsRepublishedAssignment(t *testing.T) {
 	republished.Generation = 2
 	republished.LastSeenNS = 1
 	writeTestAssignment(t, backend, ProtocolUDP, source, destination, 17, republished)
-	if result, err := backend.SweepFlows(time.Hour, 64); err != nil || result.Removed != 0 {
+	// Longer than any uptime, or the stamp above would be old enough.
+	if result, err := backend.SweepFlows(1<<62, 64); err != nil || result.Removed != 0 {
 		t.Fatalf("republished assignment reclaimed: %+v err=%v", result, err)
 	}
 	if value, err := backend.LookupAssignment(ProtocolUDP, source, destination, 17, false); err != nil || value.Generation != 2 {
@@ -666,5 +669,140 @@ func TestTCReleaseGraceShortensUnderLoad(t *testing.T) {
 	}
 	if tcReleasedBusyGrace <= time.Second {
 		t.Fatal("records in use are refreshed once a second and would look quiet")
+	}
+}
+
+// TestTakeAssignmentPutsBackANewIncarnation covers a packet that republished
+// the record between maintenance reading and removing it.
+func TestTakeAssignmentPutsBackANewIncarnation(t *testing.T) {
+	backend := newTestAssignmentBackend(t)
+	source := netip.MustParseAddrPort("192.0.2.10:53000")
+	destination := netip.MustParseAddrPort("1.1.1.1:443")
+	key, err := makeTCAssignKey(ProtocolUDP, source, destination, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &backend.flowStore.assignment
+	released := TCAssignment{SocketCookie: 1, Path: TCPathDelivery, Generation: 1, LastSeenNS: 1, NetworkGeneration: tcAssignmentReleased}
+	current := TCAssignment{SocketCookie: 2, Path: TCPathDelivery, Generation: 2, LastSeenNS: monotonicNowNS()}
+	put := func(mapFD int, value TCAssignment) {
+		t.Helper()
+		if err := updateMap(mapFD, unsafe.Pointer(&key), unsafe.Pointer(&value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(mapFD int) (value TCAssignment, err error) {
+		err = lookupMap(mapFD, unsafe.Pointer(&key), unsafe.Pointer(&value))
+		return
+	}
+	take := func() (bool, TCFlowSweepResult) {
+		t.Helper()
+		var result TCFlowSweepResult
+		removed, handled, err := backend.takeAssignment(key, released, 0, 2, &result)
+		if !handled {
+			t.Skip("the kernel has no atomic lookup and delete for hash maps")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return removed, result
+	}
+	// Both republished: both stay.
+	put(store.mapFD, current)
+	put(store.udpLookupFD, current)
+	if removed, result := take(); removed || result.InFlight != 1 {
+		t.Fatalf("a republished record was removed: %+v", result)
+	}
+	for name, mapFD := range map[string]int{"record": store.mapFD, "mirror": store.udpLookupFD} {
+		if value, err := get(mapFD); err != nil || value != current {
+			t.Fatalf("%s after the check: %+v err=%v", name, value, err)
+		}
+	}
+	// Only the mirror republished so far: the old record goes, the mirror stays.
+	put(store.mapFD, released)
+	if removed, result := take(); !removed || result.Removed != 1 {
+		t.Fatalf("the released record was kept: %+v", result)
+	}
+	if _, err := get(store.mapFD); !errors.Is(err, unix.ENOENT) {
+		t.Fatalf("released record: %v", err)
+	}
+	if value, err := get(store.udpLookupFD); err != nil || value != current {
+		t.Fatalf("new mirror: %+v err=%v", value, err)
+	}
+	// Neither republished: both go.
+	put(store.mapFD, released)
+	put(store.udpLookupFD, released)
+	if removed, _ := take(); !removed {
+		t.Fatal("the released record was kept")
+	}
+	if _, err := get(store.udpLookupFD); !errors.Is(err, unix.ENOENT) {
+		t.Fatalf("released mirror: %v", err)
+	}
+}
+
+// TestSweepFlowsWithoutAtomicRemoval keeps the path of kernels before 5.14.
+func TestSweepFlowsWithoutAtomicRemoval(t *testing.T) {
+	backend := newTestAssignmentBackend(t)
+	backend.flowStore.assignment.capacity = 64
+	backend.flowStore.assignment.consumeMode.Store(mapLookupAndDeleteUnsupported)
+	source := netip.MustParseAddrPort("192.0.2.10:53000")
+	destination := netip.MustParseAddrPort("1.1.1.1:443")
+	writeTestAssignment(t, backend, ProtocolUDP, source, destination, 0, TCAssignment{SocketCookie: 1, Generation: 1, LastSeenNS: 1})
+	result, err := backend.SweepFlows(2*time.Second, 64)
+	if err != nil || result.Removed != 1 {
+		t.Fatalf("stale assignment: %+v err=%v", result, err)
+	}
+	var claims int
+	var key tcAssignKey
+	var claim tcAssignmentClaim
+	for iterator := backend.runtime.maps["tc_assignment_claim"].Iterate(); iterator.Next(&key, &claim); {
+		claims++
+	}
+	if claims != 0 {
+		t.Fatalf("%d claims left behind", claims)
+	}
+}
+
+// TestLookupAssignmentWaitsForItsPublisher covers two datagrams opening a flow
+// at the same time: the second is read while the first is still publishing.
+func TestLookupAssignmentWaitsForItsPublisher(t *testing.T) {
+	backend := newTestAssignmentBackend(t)
+	source := netip.MustParseAddrPort("192.0.2.10:53000")
+	destination := netip.MustParseAddrPort("1.1.1.1:53")
+	key, err := makeTCAssignKey(ProtocolUDP, source, destination, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := backend.runtime.maps["tc_assignment_claim"]
+	if err = claims.Put(key, tcAssignmentClaim{SocketCookie: 1, Generation: 1, State: tcAssignmentClaimPublish}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = backend.LookupAssignment(ProtocolUDP, source, destination, 0, false); !errors.Is(err, ErrTCAssignmentNotFound) {
+		t.Fatalf("a publisher that never finishes: %v", err)
+	}
+	var found, started atomic.Bool
+	var group sync.WaitGroup
+	group.Add(1)
+	go func() {
+		defer group.Done()
+		started.Store(true)
+		// Several lookups, so that one is certain to meet the claim.
+		for range 1000 {
+			if _, err := backend.LookupAssignment(ProtocolUDP, source, destination, 0, false); err == nil {
+				found.Store(true)
+				return
+			}
+		}
+	}()
+	for !started.Load() {
+		runtime.Gosched()
+	}
+	writeTestAssignment(t, backend, ProtocolUDP, source, destination, 0, TCAssignment{SocketCookie: 1, Generation: 1, LastSeenNS: monotonicNowNS()})
+	if err = claims.Delete(key); err != nil {
+		t.Fatal(err)
+	}
+	group.Wait()
+	if !found.Load() {
+		t.Fatal("the published record was not found")
 	}
 }
