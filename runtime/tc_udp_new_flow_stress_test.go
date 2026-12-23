@@ -42,6 +42,12 @@ type udpStressFixture struct {
 // listener, a transparent reply socket bound to the remote endpoint, and a
 // client namespace (shared) or the test namespace (local) as the source.
 func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
+	return setupTCStress(t, shared, false)
+}
+
+// Only enable the listener family the fixture registers. An unregistered
+// IPv4 slot would force IPv6 away from private lookup.
+func setupTCStress(t *testing.T, shared, ipv6 bool) *udpStressFixture {
 	var err error
 	var mode string
 	if shared {
@@ -80,18 +86,23 @@ func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 		}
 		gatewayMAC = host.Attrs().HardwareAddr
 	}
-	address, _ := netlink.ParseAddr("192.0.2.2/24")
+	family, network, local, remote, loopback := unix.AF_INET, "4", "192.0.2.2/24", "203.0.113.10", "127.0.0.1"
+	if ipv6 {
+		family, network, local, remote, loopback = unix.AF_INET6, "6", "fd00:1::2/64", "2001:db8:2::10", "::1"
+	}
+	address, _ := netlink.ParseAddr(local)
 	address.Flags = unix.IFA_F_NODAD
-	remoteIP := net.ParseIP("203.0.113.10").To4()
+	remoteAddr := netip.MustParseAddr(remote)
+	remoteIP := net.IP(remoteAddr.AsSlice())
 	if err = clientDo(func() error {
 		if err := netlink.AddrAdd(clientLink, address); err != nil {
 			return err
 		}
-		route := netlink.Route{LinkIndex: clientLink.Attrs().Index, Family: unix.AF_INET, Dst: &net.IPNet{IP: remoteIP, Mask: net.CIDRMask(32, 32)}, Scope: netlink.SCOPE_LINK}
+		route := netlink.Route{LinkIndex: clientLink.Attrs().Index, Family: family, Dst: &net.IPNet{IP: remoteIP, Mask: net.CIDRMask(remoteAddr.BitLen(), remoteAddr.BitLen())}, Scope: netlink.SCOPE_LINK}
 		if err := netlink.RouteAdd(&route); err != nil {
 			return err
 		}
-		return netlink.NeighSet(&netlink.Neigh{LinkIndex: clientLink.Attrs().Index, Family: unix.AF_INET, IP: remoteIP, HardwareAddr: gatewayMAC, State: netlink.NUD_PERMANENT})
+		return netlink.NeighSet(&netlink.Neigh{LinkIndex: clientLink.Attrs().Index, Family: family, IP: remoteIP, HardwareAddr: gatewayMAC, State: netlink.NUD_PERMANENT})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +111,7 @@ func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { n.Close() })
-	config := isolatedTestListenConfig(false)
+	config := isolatedTestListenConfig(ipv6)
 	// Go listens with MPTCP where the kernel has it. Such a listener cannot join
 	// a SOCKMAP, which would silently select TCX instead of the netkit hook.
 	config.SetMultipathTCP(false)
@@ -109,12 +120,12 @@ func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 	var port int
 	if err = n.with(func() error {
 		var err error
-		tcp, err = config.Listen(context.Background(), "tcp4", ":0")
+		tcp, err = config.Listen(context.Background(), "tcp"+network, ":0")
 		if err != nil {
 			return err
 		}
 		port = tcp.Addr().(*net.TCPAddr).Port
-		packet, err := config.ListenPacket(context.Background(), "udp4", net.JoinHostPort("127.0.0.1", fmt.Sprint(port)))
+		packet, err := config.ListenPacket(context.Background(), "udp"+network, net.JoinHostPort(loopback, fmt.Sprint(port)))
 		if err != nil {
 			return err
 		}
@@ -128,19 +139,19 @@ func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend, err := commonEBPF.PrepareTC(commonEBPF.TCConfig{ListenerPort: uint16(port), EnableLocal: !shared, EnableShared: shared, EnableIPv4: true, EnableTCP: true, EnableUDP: true, Policy: policy, AssignmentCapacity: 65536})
+	backend, err := commonEBPF.PrepareTC(commonEBPF.TCConfig{ListenerPort: uint16(port), EnableLocal: !shared, EnableShared: shared, EnableIPv4: !ipv6, EnableSharedIPv6: shared && ipv6, EnableLocalIPv6: !shared && ipv6, EnableTCP: true, EnableUDP: true, Policy: policy, AssignmentCapacity: 65536})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { backend.Close() })
 	tcpRaw, _ := tcp.(*net.TCPListener).SyscallConn()
 	var registerErr error
-	_ = tcpRaw.Control(func(fd uintptr) { registerErr = backend.RegisterTCPListener(false, int(fd)) })
+	_ = tcpRaw.Control(func(fd uintptr) { registerErr = backend.RegisterTCPListener(ipv6, int(fd)) })
 	if registerErr != nil {
 		t.Fatal(registerErr)
 	}
 	udpRaw, _ := listener.SyscallConn()
-	_ = udpRaw.Control(func(fd uintptr) { registerErr = backend.RegisterUDPListener(false, int(fd)) })
+	_ = udpRaw.Control(func(fd uintptr) { registerErr = backend.RegisterUDPListener(ipv6, int(fd)) })
 	if registerErr != nil {
 		t.Fatal(registerErr)
 	}
@@ -150,7 +161,7 @@ func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 		localInterface = ""
 		sharedInterfaces = []string{host.Attrs().Name}
 	}
-	d, err := startTCDataPlane(backend, false, localInterface, sharedInterfaces, nil, false, 2, n)
+	d, err := startTCDataPlane(backend, ipv6, localInterface, sharedInterfaces, nil, false, 2, n)
 	if d != nil {
 		t.Cleanup(func() { d.Close() })
 	}
@@ -174,10 +185,10 @@ func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 	if err = backend.Enable(); err != nil {
 		t.Fatal(err)
 	}
-	endpoint := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.10"), 9681)
+	endpoint := netip.AddrPortFrom(remoteAddr, 9681)
 	var reply *net.UDPConn
 	if err = n.with(func() error {
-		packet, err := config.ListenPacket(context.Background(), "udp4", endpoint.String())
+		packet, err := config.ListenPacket(context.Background(), "udp"+network, endpoint.String())
 		if err != nil {
 			return err
 		}
@@ -672,7 +683,7 @@ func readCPUBusyNS() uint64 {
 	var busy uint64
 	for index, field := range fields[1:] {
 		value, _ := strconv.ParseUint(field, 10, 64)
-		if index == 3 || index == 4 { // idle, iowait
+		if index == 3 || index == 4 || index >= 8 { // idle, iowait, guest already included in user/nice
 			continue
 		}
 		busy += value
