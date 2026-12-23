@@ -61,6 +61,7 @@ const (
 	TCStorageProgSingEbpfTcLocalRawIsolated             = "sing_ebpf_tc_local_raw_isolated"
 	TCStorageProgSingEbpfTcLocalRawIsolatedProcess      = "sing_ebpf_tc_local_raw_isolated_process"
 	TCStorageProgSingEbpfTcSharedEthernetIsolated       = "sing_ebpf_tc_shared_ethernet_isolated"
+	TCStorageProgSingEbpfTcSharedEthernetPeer           = "sing_ebpf_tc_shared_ethernet_peer"
 	TCStorageProgSingEbpfTcSharedRawIsolated            = "sing_ebpf_tc_shared_raw_isolated"
 )
 
@@ -121,6 +122,7 @@ type TCStorageProgramSpecs struct {
 	SingEbpfTcLocalRawIsolated             *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_local_raw_isolated"`
 	SingEbpfTcLocalRawIsolatedProcess      *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_local_raw_isolated_process"`
 	SingEbpfTcSharedEthernetIsolated       *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_shared_ethernet_isolated"`
+	SingEbpfTcSharedEthernetPeer           *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_shared_ethernet_peer"`
 	SingEbpfTcSharedRawIsolated            *ebpf.ProgramSpec `ebpf:"sing_ebpf_tc_shared_raw_isolated"`
 }
 
@@ -278,6 +280,7 @@ type TCStoragePrograms struct {
 	SingEbpfTcLocalRawIsolated             *ebpf.Program `ebpf:"sing_ebpf_tc_local_raw_isolated"`
 	SingEbpfTcLocalRawIsolatedProcess      *ebpf.Program `ebpf:"sing_ebpf_tc_local_raw_isolated_process"`
 	SingEbpfTcSharedEthernetIsolated       *ebpf.Program `ebpf:"sing_ebpf_tc_shared_ethernet_isolated"`
+	SingEbpfTcSharedEthernetPeer           *ebpf.Program `ebpf:"sing_ebpf_tc_shared_ethernet_peer"`
 	SingEbpfTcSharedRawIsolated            *ebpf.Program `ebpf:"sing_ebpf_tc_shared_raw_isolated"`
 }
 
@@ -298,6 +301,7 @@ func (p *TCStoragePrograms) Close() error {
 		p.SingEbpfTcLocalRawIsolated,
 		p.SingEbpfTcLocalRawIsolatedProcess,
 		p.SingEbpfTcSharedEthernetIsolated,
+		p.SingEbpfTcSharedEthernetPeer,
 		p.SingEbpfTcSharedRawIsolated,
 	)
 }

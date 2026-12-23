@@ -200,6 +200,7 @@ func (r *tcRuntime) close(externalSelfMap, externalSelfStorage bool) error {
 
 type TCBackend struct {
 	selections          BackendSelections
+	sharedRedirect      BackendSelection
 	access              sync.RWMutex
 	health              backendHealth
 	runtime             *tcRuntime
@@ -242,6 +243,9 @@ func PrepareTC(config TCConfig) (*TCBackend, error) {
 }
 
 func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
+	if config.DeliveryInterface&tcDeliveryPeer != 0 {
+		return nil, E.New("invalid TC delivery interface index")
+	}
 	if config.ListenerPort == 0 {
 		return nil, E.New("invalid TC eBPF listener port")
 	}
@@ -404,7 +408,10 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	if len(policy.sharedInitialBypass.ipv6) > 0 {
 		controlValue.Flags |= tcFlagSharedBypassIPv6
 	}
+	sharedRedirect := selections["shared_redirect"]
+	delete(selections, "shared_redirect")
 	backend := &TCBackend{
+		sharedRedirect:      sharedRedirect,
 		selections:          selections,
 		runtime:             &tcRuntime{maps: maps, mapMetadata: mapMetadataFromOverrides(mapOverrides), programs: loadedPrograms},
 		tcpListenerMap:      config.EnableTCP && !legacyTCP && sockmap,
@@ -551,7 +558,9 @@ func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, 
 	}
 	selections = append(selections, programSelection{section: "classifier/isolated_return", kernelProgramName: "sb_tc_return"})
 	programIndexes = append(programIndexes, tcProgramIsolatedReturn)
-	loadedPrograms, err := loadObjectPrograms(loadSpec, maps, selections)
+	loadedPrograms, err := loadTCIngressPrograms(selections, states, func(selected []programSelection) ([]*CiliumEBPF.Program, error) {
+		return loadObjectPrograms(loadSpec, maps, selected)
+	})
 	if err != nil {
 		if externalSelfMap {
 			// The caller's map is deleted from this map first so closeMaps below
@@ -717,18 +726,30 @@ func (b *TCBackend) Disable() error {
 }
 
 func (b *TCBackend) SetDeliveryInterface(interfaceIndex uint32, hardwareAddress MACAddress) error {
+	return b.SetDeliveryTarget(interfaceIndex, hardwareAddress, false)
+}
+
+// SetDeliveryTarget publishes the forwarding mode with the pair it was verified on.
+func (b *TCBackend) SetDeliveryTarget(interfaceIndex uint32, hardwareAddress MACAddress, peer bool) error {
 	b.access.Lock()
 	defer b.access.Unlock()
 	if err := b.requireUsableLocked(); err != nil {
 		return err
 	}
-	previousInterface := b.control.DeliveryInterface
-	previousHardwareAddress := b.control.DeliveryMAC
+	if interfaceIndex&tcDeliveryPeer != 0 {
+		return E.New("invalid TC delivery interface index")
+	}
+	previous := b.control
+	if peer {
+		if interfaceIndex == 0 || !peerProgramLoaded(b.sharedRedirect) {
+			return E.New("TC peer redirection is unavailable")
+		}
+		interfaceIndex |= tcDeliveryPeer
+	}
 	b.control.DeliveryInterface = interfaceIndex
 	b.control.DeliveryMAC = hardwareAddress
 	if err := b.updateControlLocked(); err != nil {
-		b.control.DeliveryInterface = previousInterface
-		b.control.DeliveryMAC = previousHardwareAddress
+		b.control = previous
 		return err
 	}
 	return nil

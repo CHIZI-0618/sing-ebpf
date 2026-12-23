@@ -87,10 +87,12 @@ INLINE int deliver_isolated(struct __sk_buff *skb, const struct sb_tc_control *c
     }
     skb->cb[0] = SB_TC_DELIVERY_MAGIC;
     skb->cb[1] = udp_lookup ? SB_TC_DELIVERY_UDP_LOOKUP : 0U;
-    return redirect((int)control->delivery_ifindex, 0U);
+    return TC_ACT_REDIRECT;
 }
 
-NOINLINE int redirect_isolated(struct __sk_buff *skb, const struct sb_tc_control *control,
+// Publish state and prepare the frame before the caller chooses the helper.
+// Keeping the helper in the entry program isolates it from older verifiers.
+NOINLINE int prepare_isolated(struct __sk_buff *skb, const struct sb_tc_control *control,
     const struct sb_tc_assign_key *flow, __u64 cookie, __u32 flags) {
     bool record = (flags & SB_TC_REDIRECT_RECORD) != 0U;
     flags &= ~SB_TC_REDIRECT_RECORD;

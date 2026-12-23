@@ -106,6 +106,7 @@ type tcInterfaceAttachment struct {
 
 type tcDeliveryLink struct {
 	deliverySelection  commonEBPF.BackendSelection
+	sharedRedirect     commonEBPF.BackendSelection
 	hookSelection      commonEBPF.BackendSelection
 	deliveryHook       link.Link
 	returnHook         link.Link

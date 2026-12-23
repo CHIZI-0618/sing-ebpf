@@ -192,6 +192,7 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 		udpListenerLookupFallback = d.delivery.udpLookupFallback
 		selections["delivery_link"] = d.delivery.deliverySelection.Snapshot()
 		selections["delivery_hook"] = d.delivery.hookSelection.Snapshot()
+		selections["shared_redirect"] = d.delivery.sharedRedirect.Snapshot()
 		if udpListenerLookupMode != "" {
 			selection := selections["udp_sk_lookup"]
 			selection.Verify(udpListenerLookupMode, "attach")

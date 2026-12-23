@@ -152,13 +152,18 @@ func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("shared=%v delivery_link=%s hook=%s udp_mode=%s",
-		shared, d.delivery.deliverySelection.Selected, d.delivery.hookSelection.Selected, d.delivery.udpLookupMode)
+	t.Logf("shared=%v delivery_link=%s hook=%s redirect=%+v udp_mode=%s",
+		shared, d.delivery.deliverySelection.Selected, d.delivery.hookSelection.Selected, d.delivery.sharedRedirect, d.delivery.udpLookupMode)
 	if expected := os.Getenv("SING_EBPF_TEST_DELIVERY_LINK"); expected != "" && d.delivery.deliverySelection.Selected != expected {
 		t.Fatalf("delivery link %s, want %s", d.delivery.deliverySelection.Selected, expected)
 	}
 	if expected := os.Getenv("SING_EBPF_TEST_DELIVERY_HOOK"); expected != "" && rawTCBackend(backend).PrivateLookupReady() && d.delivery.hookSelection.Selected != expected {
 		t.Fatalf("delivery hook %+v, want %s", d.delivery.hookSelection, expected)
+	}
+	if expected := os.Getenv("SING_EBPF_TEST_SHARED_REDIRECT"); expected == "peer" && d.delivery.sharedRedirect.Selected != "bpf_redirect_peer" {
+		t.Fatalf("shared redirect %+v, want bpf_redirect_peer", d.delivery.sharedRedirect)
+	} else if expected == "ordinary" && d.delivery.sharedRedirect.Selected != "bpf_redirect" {
+		t.Fatalf("shared redirect %+v, want bpf_redirect", d.delivery.sharedRedirect)
 	}
 	if err = backend.Enable(); err != nil {
 		t.Fatal(err)

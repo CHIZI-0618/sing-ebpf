@@ -693,3 +693,34 @@ func TestVerifierLogRetryMaskedError(t *testing.T) {
 		}
 	}
 }
+
+func TestRedirectPeerOnlyInSharedEthernetVariant(t *testing.T) {
+	for _, load := range []func() (*CiliumEBPF.CollectionSpec, error){loadTC, loadTCStorage} {
+		spec, err := load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, program := range spec.Programs {
+			peer, ordinary := false, false
+			for _, ins := range program.Instructions {
+				if !ins.IsBuiltinCall() {
+					continue
+				}
+				switch asm.BuiltinFunc(ins.Constant) {
+				case asm.FnRedirectPeer:
+					peer = true
+				case asm.FnRedirect:
+					ordinary = true
+				}
+			}
+			if peer != (program.SectionName == sharedPeerSection) || peer && !ordinary {
+				t.Fatalf("%s: peer=%v redirect=%v", program.SectionName, peer, ordinary)
+			}
+			found = found || peer
+		}
+		if !found {
+			t.Fatal("missing shared Ethernet peer program")
+		}
+	}
+}

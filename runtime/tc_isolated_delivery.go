@@ -191,6 +191,20 @@ func (d *tcDataPlane) createIsolatedTCDeliveryCandidate(kind string) (*tcDeliver
 	if err != nil {
 		return owner, E.Cause(err, "configure TC namespace")
 	}
+	var peerReady bool
+	owner.sharedRedirect, peerReady = rawTCBackend(d.backend).SharedRedirectCandidate()
+	usePeer := false
+	if peerReady {
+		if probeErr := probeSharedPeer(owner, d.backend); probeErr == nil {
+			owner.sharedRedirect.Verify("bpf_redirect_peer", "runtime_probe")
+			usePeer = true
+		} else {
+			owner.sharedRedirect.Reject("bpf_redirect_peer", "runtime_probe", "redirect_peer_delivery_failed", probeErr)
+			owner.sharedRedirect.Verify("bpf_redirect", "fallback")
+		}
+	} else {
+		owner.sharedRedirect.Verify("bpf_redirect", "fallback")
+	}
 	if err = owner.attachIsolatedHooks(d.backend, d.priority); err != nil {
 		return owner, err
 	}
@@ -198,7 +212,7 @@ func (d *tcDataPlane) createIsolatedTCDeliveryCandidate(kind string) (*tcDeliver
 	if !valid {
 		return owner, E.New("invalid TC namespace peer MAC")
 	}
-	if err = d.backend.SetDeliveryInterface(uint32(owner.redirect.Attrs().Index), mac); err != nil {
+	if err = rawTCBackend(d.backend).SetDeliveryTarget(uint32(owner.redirect.Attrs().Index), mac, usePeer); err != nil {
 		return owner, err
 	}
 	owner.deliveryMAC = mac
@@ -450,7 +464,7 @@ func (d *tcDeliveryLink) repairIsolatedPair(backend *commonEBPF.TCBackend, prior
 		return false, true, nil
 	}
 	if mac != d.deliveryMAC {
-		if err = backend.SetDeliveryInterface(uint32(d.redirect.Attrs().Index), mac); err != nil {
+		if err = rawTCBackend(backend).SetDeliveryTarget(uint32(d.redirect.Attrs().Index), mac, d.sharedRedirect.Selected == "bpf_redirect_peer"); err != nil {
 			return false, false, E.Cause(err, "update TC eBPF delivery address")
 		}
 		d.deliveryMAC = mac

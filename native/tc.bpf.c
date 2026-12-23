@@ -14,6 +14,7 @@
 #define BPF_F_INGRESS (1ULL << 0)
 #define BPF_TCP_LISTEN 10U
 #define TC_ACT_OK 0
+#define TC_ACT_REDIRECT 7
 #define TC_ACT_SHOT 2
 #define TC_ACT_UNSPEC (-1)
 #define SK_DROP 0
@@ -64,6 +65,10 @@
 #define SB_TC_FLAG_SHARED_BYPASS_PORT (1U << 21)
 #define SB_TC_FLAG_SHARED_BYPASS_IPV4 (1U << 22)
 #define SB_TC_FLAG_SHARED_BYPASS_IPV6 (1U << 23)
+
+// Linux interface indices are positive signed ints. Keep the peer choice
+// and the target in one word across live delivery pair replacements.
+#define SB_TC_DELIVERY_PEER (1U << 31)
 
 #define SB_TC_SOCKET_POLICY_BYPASS 1U
 #define SB_TC_SOCKET_POLICY_INTERCEPT 2U
@@ -333,6 +338,7 @@ static struct bpf_sock *(*sk_fullsock)(struct bpf_sock *socket) = (void *)BPF_FU
 static void *(*sk_storage_get)(void *map, void *socket, void *value, __u64 flags) =
     (void *)BPF_FUNC_sk_storage_get;
 #endif
+static long (*redirect_peer)(int ifindex, __u64 flags) = (void *)BPF_FUNC_redirect_peer;
 static long (*redirect)(int ifindex, __u64 flags) = (void *)BPF_FUNC_redirect;
 static long (*skb_store_bytes)(void *ctx, __u32 offset, const void *from, __u32 length, __u64 flags) =
     (void *)BPF_FUNC_skb_store_bytes;
@@ -963,8 +969,10 @@ INLINE int local_egress_mark(struct __sk_buff *skb, bool ethernet, bool track_pr
     // cookie when its owner is requested because accept consumes its
     // assignment once per connection.
     __u64 assignment_cookie = key.protocol == IPPROTO_UDP_VALUE || track_process ? socket_cookie : 0U;
-    return redirect_isolated(skb, control, &key, assignment_cookie,
+    int action = prepare_isolated(skb, control, &key, assignment_cookie,
         SB_TC_PATH_DELIVERY | (ethernet ? SB_TC_RETURN_ETHERNET : 0U) | assignment_record(&key, flags));
+    if (action != TC_ACT_REDIRECT) return action;
+    return redirect((int)(control->delivery_ifindex & ~SB_TC_DELIVERY_PEER), 0U);
 }
 
 SEC("classifier/local_egress_ethernet_isolated")
@@ -976,7 +984,7 @@ int sing_ebpf_tc_local_ethernet_isolated_process(struct __sk_buff *skb) { return
 SEC("classifier/local_egress_raw_ip_isolated_process")
 int sing_ebpf_tc_local_raw_isolated_process(struct __sk_buff *skb) { return local_egress_mark(skb, false, true); }
 
-INLINE int shared_isolated(struct __sk_buff *skb, bool ethernet) {
+INLINE int shared_isolated(struct __sk_buff *skb, bool ethernet, bool peer) {
     const struct sb_tc_control *control = load_control();
     if (control == 0 || control->enabled == 0U || control->delivery_ifindex == 0U) return TC_ACT_UNSPEC;
     struct sb_tc_assign_key key;
@@ -987,12 +995,22 @@ INLINE int shared_isolated(struct __sk_buff *skb, bool ethernet) {
     if (!ethernet && (control->flags & (SB_TC_FLAG_INCLUDE_SOURCE_MAC | SB_TC_FLAG_EXCLUDE_SOURCE_MAC)) != 0U)
         return TC_ACT_UNSPEC;
     if (!shared_selected(control, &key, source_mac)) return TC_ACT_UNSPEC;
-    return redirect_isolated(skb, control, &key, 0U,
+    int action = prepare_isolated(skb, control, &key, 0U,
         SB_TC_PATH_SHARED | (ethernet ? SB_TC_RETURN_ETHERNET : 0U) | assignment_record(&key, flags));
+    if (action != TC_ACT_REDIRECT) return action;
+    // Peer redirection resumes ingress without running the veth transmit
+    // path. Keep VLAN handling on the normal path, including hardware tags.
+    __u32 target = control->delivery_ifindex;
+    if (peer && (target & SB_TC_DELIVERY_PEER) && !skb->vlan_present &&
+        (skb->protocol == network_order16(ETH_P_IP_VALUE) || skb->protocol == network_order16(ETH_P_IPV6_VALUE)))
+        return redirect_peer((int)(target & ~SB_TC_DELIVERY_PEER), 0U);
+    return redirect((int)(target & ~SB_TC_DELIVERY_PEER), 0U);
 }
+SEC("classifier/shared_ingress_ethernet_peer")
+int sing_ebpf_tc_shared_ethernet_peer(struct __sk_buff *skb) { return shared_isolated(skb, true, true); }
 SEC("classifier/shared_ingress_ethernet_isolated")
-int sing_ebpf_tc_shared_ethernet_isolated(struct __sk_buff *skb) { return shared_isolated(skb, true); }
+int sing_ebpf_tc_shared_ethernet_isolated(struct __sk_buff *skb) { return shared_isolated(skb, true, false); }
 SEC("classifier/shared_ingress_raw_ip_isolated")
-int sing_ebpf_tc_shared_raw_isolated(struct __sk_buff *skb) { return shared_isolated(skb, false); }
+int sing_ebpf_tc_shared_raw_isolated(struct __sk_buff *skb) { return shared_isolated(skb, false, false); }
 
 char _license[] SEC("license") = "GPL";
