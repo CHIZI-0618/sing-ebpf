@@ -85,6 +85,8 @@ case "$(uname -r)" in
     fi
     run_required .kernel-tests/runtime.test '^TestTCNetkit(Setup|Hook)FallbackIntegration$'
     run_required .kernel-tests/runtime.test '^TestTCIsolatedRoundTripIntegration$/^raw_ip=/^shared=/^ipv6=/^mptcp=false$'
+    run_required .kernel-tests/core.test '^TestTCObjectCallSites$'
+    .kernel-tests/core.test -test.run '^$' -test.bench '^BenchmarkTCIngress$' -test.benchtime=16384x
     # Require actual traffic, including a denied peer probe. Also compare
     # the same bounded workload in each guest. Timings are evidence, not
     # pass/fail thresholds on a shared CI runner.
@@ -102,6 +104,10 @@ case "$(uname -r)" in
         echo "netkit comparison: $mode round=$round"
         SING_EBPF_TEST_NETKIT="$mode" SING_EBPF_SHARED_LATENCY=1 \
           run_required .kernel-tests/runtime.test '^TestTCSharedRedirect(Latency|Window)Integration$'
+        if [ "$mode" != headroom ]; then
+          SING_EBPF_TEST_NETKIT="$mode" SING_EBPF_SHARED_TRANSPORT=1 \
+            run_required .kernel-tests/runtime.test '^TestTCSharedTransportIntegration$'
+        fi
       done
     done
     # The first datagrams of a flow that arrive together: once with the race
