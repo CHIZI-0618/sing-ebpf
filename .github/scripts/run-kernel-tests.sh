@@ -54,6 +54,7 @@ run_required() {
 # expectations for the rest of the suite on newer guests.
 case "$(uname -r)" in
   5.10.*|5.15.*|6.1.*|6.6.*|6.12.*|6.18.*|7.*)
+    run_required .kernel-tests/core.test '^TestTCPrivateUDPMirrorTransitionIntegration$'
     SING_EBPF_TEST_SHARED_REDIRECT=peer run_required .kernel-tests/runtime.test '^TestTCSharedRedirectIntegration$'
     SING_EBPF_TEST_SHARED_REDIRECT=ordinary run_required .kernel-tests/runtime.test '^TestTCSharedRedirectIntegration$'
     ;;
@@ -84,6 +85,25 @@ case "$(uname -r)" in
     fi
     run_required .kernel-tests/runtime.test '^TestTCNetkit(Setup|Hook)FallbackIntegration$'
     run_required .kernel-tests/runtime.test '^TestTCIsolatedRoundTripIntegration$/^raw_ip=/^shared=/^ipv6=/^mptcp=false$'
+    # Require actual traffic, including a denied peer probe. Also compare
+    # the same bounded workload in each guest. Timings are evidence, not
+    # pass/fail thresholds on a shared CI runner.
+    modes=(native peer)
+    case "$(uname -r)" in
+      6.18.*|7.*) modes+=(headroom) ;;
+    esac
+    for mode in "${modes[@]}" denied; do
+      echo "netkit round trip: $mode"
+      SING_EBPF_TEST_NETKIT="$mode" run_required .kernel-tests/runtime.test '^TestTCNetkitDeliveryIntegration$'
+    done
+    for ((round=0; round<3; round++)); do
+      for ((i=0; i<${#modes[@]}; i++)); do
+        mode="${modes[(i+round)%${#modes[@]}]}"
+        echo "netkit comparison: $mode round=$round"
+        SING_EBPF_TEST_NETKIT="$mode" SING_EBPF_SHARED_LATENCY=1 \
+          run_required .kernel-tests/runtime.test '^TestTCSharedRedirect(Latency|Window)Integration$'
+      done
+    done
     # The first datagrams of a flow that arrive together: once with the race
     # forced, and once as a burst of real ones, none of which may be lost.
     run_required .kernel-tests/runtime.test '^TestTCIsolatedUDPUnpublishedDatagramIntegration$'

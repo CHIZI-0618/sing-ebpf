@@ -43,7 +43,9 @@ type udpStressFixture struct {
 // client namespace (shared) or the test namespace (local) as the source.
 func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 	var err error
+	var mode string
 	if shared {
+		mode = netkitTestMode(t)
 		forceTestSharedRedirect(t, os.Getenv("SING_EBPF_TEST_SHARED_REDIRECT"))
 	}
 	enterTestNetworkNamespace(t)
@@ -155,6 +157,7 @@ func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireNetkitMode(t, d.delivery, mode)
 	t.Logf("shared=%v delivery_link=%s hook=%s redirect=%+v udp_mode=%s",
 		shared, d.delivery.deliverySelection.Selected, d.delivery.hookSelection.Selected, d.delivery.sharedRedirect, d.delivery.udpLookupMode)
 	if expected := os.Getenv("SING_EBPF_TEST_DELIVERY_LINK"); expected != "" && d.delivery.deliverySelection.Selected != expected {

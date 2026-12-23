@@ -245,6 +245,10 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		if !shared {
 			return
 		}
+		if mode := os.Getenv("SING_EBPF_TEST_NETKIT"); mode != "" {
+			requireNetkitMode(t, d.delivery, mode)
+			return
+		}
 		if d.delivery.deliverySelection.Selected == "netkit" && (state.Selected != "bpf_redirect" || len(state.FallbackAttempts) != 0) {
 			t.Fatalf("unexpected netkit redirect: %+v", state)
 		}
@@ -260,7 +264,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		}
 	}
 	checkRedirect()
-	if shared && os.Getenv("SING_EBPF_TEST_SHARED_REDIRECT") == "peer" {
+	if shared && (os.Getenv("SING_EBPF_TEST_SHARED_REDIRECT") == "peer" || os.Getenv("SING_EBPF_TEST_NETKIT") == "peer") {
 		blockTestVethTransmit(t, d.delivery)
 	}
 	selection := d.delivery.deliverySelection.Selected
