@@ -552,3 +552,15 @@ Latency includes queuing until the receiving application reads the packet.
 CPU ticks and context switches cover the entire guest and can be noisy.
 Compare repeated runs on the same guest and check both protocols before
 changing the default delivery path.
+
+For the Netkit transport comparison, rotate four modes over five rounds.
+`native` uses the primary hook. `gate` moves validation to private TCX
+ingress but still redirects both protocols normally. `udp_peer` changes
+only UDP to peer delivery. `peer` sends both protocols over the peer path.
+The last three require the same successful peer probe. The probe result
+describes the pair, while the test classifier determines the protocols.
+The untimed IPv4 test counts primary transmissions before and after TCP
+setup to distinguish ordinary forwarding from peer delivery. The two
+additional classifiers can also be compared on veth with
+`SING_EBPF_TEST_SHARED_REDIRECT=gate` or `udp_peer`. There is no production
+configuration switch.

@@ -90,7 +90,7 @@ case "$(uname -r)" in
     # Require actual traffic, including a denied peer probe. Also compare
     # the same bounded workload in each guest. Timings are evidence, not
     # pass/fail thresholds on a shared CI runner.
-    modes=(native peer)
+    modes=(native gate udp_peer peer)
     case "$(uname -r)" in
       6.18.*|7.*) modes+=(headroom) ;;
     esac
@@ -98,12 +98,14 @@ case "$(uname -r)" in
       echo "netkit round trip: $mode"
       SING_EBPF_TEST_NETKIT="$mode" run_required .kernel-tests/runtime.test '^TestTCNetkitDeliveryIntegration$'
     done
-    for ((round=0; round<3; round++)); do
+    for ((round=0; round<5; round++)); do
       for ((i=0; i<${#modes[@]}; i++)); do
         mode="${modes[(i+round)%${#modes[@]}]}"
         echo "netkit comparison: $mode round=$round"
-        SING_EBPF_TEST_NETKIT="$mode" SING_EBPF_SHARED_LATENCY=1 \
-          run_required .kernel-tests/runtime.test '^TestTCSharedRedirect(Latency|Window)Integration$'
+        if [[ "$mode" != gate && "$mode" != udp_peer && $round -lt 3 ]]; then
+          SING_EBPF_TEST_NETKIT="$mode" SING_EBPF_SHARED_LATENCY=1 \
+            run_required .kernel-tests/runtime.test '^TestTCSharedRedirect(Latency|Window)Integration$'
+        fi
         if [ "$mode" != headroom ]; then
           SING_EBPF_TEST_NETKIT="$mode" SING_EBPF_SHARED_TRANSPORT=1 \
             run_required .kernel-tests/runtime.test '^TestTCSharedTransportIntegration$'
