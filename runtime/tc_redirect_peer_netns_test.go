@@ -24,7 +24,7 @@ func forceTestSharedRedirect(t *testing.T, mode string) {
 	t.Setenv("SING_EBPF_TEST_DELIVERY_LINK", "veth")
 	t.Setenv("SING_EBPF_TEST_DELIVERY_HOOK", "")
 	switch mode {
-	case "peer":
+	case "peer", "gate", "udp_peer":
 	case "ordinary":
 		probeSharedPeer = func(*tcDeliveryLink, uint16) error { return unix.EPERM }
 	default:
@@ -34,7 +34,7 @@ func forceTestSharedRedirect(t *testing.T, mode string) {
 
 func TestTCSharedRedirectIntegration(t *testing.T) {
 	if os.Getenv("SING_EBPF_TEST_SHARED_REDIRECT") == "" {
-		t.Skip("set SING_EBPF_TEST_SHARED_REDIRECT to peer or ordinary")
+		t.Skip("set SING_EBPF_TEST_SHARED_REDIRECT to peer, gate, udp_peer or ordinary")
 	}
 	for _, ipv6 := range []bool{false, true} {
 		t.Run(map[bool]string{false: "ipv4", true: "ipv6"}[ipv6], func(t *testing.T) {

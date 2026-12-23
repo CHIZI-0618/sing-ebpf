@@ -985,7 +985,7 @@ int sing_ebpf_tc_local_ethernet_isolated_process(struct __sk_buff *skb) { return
 SEC("classifier/local_egress_raw_ip_isolated_process")
 int sing_ebpf_tc_local_raw_isolated_process(struct __sk_buff *skb) { return local_egress_mark(skb, false, true); }
 
-INLINE int shared_isolated(struct __sk_buff *skb, bool ethernet, bool peer) {
+INLINE int shared_isolated(struct __sk_buff *skb, bool ethernet, bool peer, bool udp_peer_only) {
     const struct sb_tc_control *control = load_control();
     if (control == 0 || control->enabled == 0U || control->delivery_ifindex == 0U) return TC_ACT_UNSPEC;
     struct sb_tc_assign_key key;
@@ -1002,16 +1002,21 @@ INLINE int shared_isolated(struct __sk_buff *skb, bool ethernet, bool peer) {
     // Peer redirection resumes ingress without running the veth transmit
     // path. Keep VLAN handling on the normal path, including hardware tags.
     __u32 target = control->delivery_ifindex;
-    if (peer && (target & SB_TC_DELIVERY_PEER) && !skb->vlan_present &&
+    if (peer && (!udp_peer_only || key.protocol == IPPROTO_UDP_VALUE) && (target & SB_TC_DELIVERY_PEER) && !skb->vlan_present &&
         (skb->protocol == network_order16(ETH_P_IP_VALUE) || skb->protocol == network_order16(ETH_P_IPV6_VALUE)))
         return redirect_peer((int)(target & ~SB_TC_DELIVERY_PEER), 0U);
     return redirect((int)(target & ~SB_TC_DELIVERY_PEER), 0U);
 }
+#ifndef SB_TC_SELF_BYPASS_STORAGE
+// The mixed protocol trial is loaded only by the integration harness.
+SEC("classifier/shared_ingress_ethernet_udp_peer")
+int sing_ebpf_tc_shared_ethernet_udp_peer(struct __sk_buff *skb) { return shared_isolated(skb, true, true, true); }
+#endif
 SEC("classifier/shared_ingress_ethernet_peer")
-int sing_ebpf_tc_shared_ethernet_peer(struct __sk_buff *skb) { return shared_isolated(skb, true, true); }
+int sing_ebpf_tc_shared_ethernet_peer(struct __sk_buff *skb) { return shared_isolated(skb, true, true, false); }
 SEC("classifier/shared_ingress_ethernet_isolated")
-int sing_ebpf_tc_shared_ethernet_isolated(struct __sk_buff *skb) { return shared_isolated(skb, true, false); }
+int sing_ebpf_tc_shared_ethernet_isolated(struct __sk_buff *skb) { return shared_isolated(skb, true, false, false); }
 SEC("classifier/shared_ingress_raw_ip_isolated")
-int sing_ebpf_tc_shared_raw_isolated(struct __sk_buff *skb) { return shared_isolated(skb, false, false); }
+int sing_ebpf_tc_shared_raw_isolated(struct __sk_buff *skb) { return shared_isolated(skb, false, false, false); }
 
 char _license[] SEC("license") = "GPL";

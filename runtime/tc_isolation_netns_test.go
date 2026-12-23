@@ -220,6 +220,9 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		t.Fatal(registerErr)
 	}
 	skLookupReady := rawTCBackend(backend).UDPSKLookupReady()
+	if shared {
+		selectTransportClassifier(t, backend)
+	}
 	localInterface := host.Attrs().Name
 	var sharedInterfaces []string
 	if shared {
@@ -253,7 +256,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 			t.Fatalf("unexpected netkit redirect: %+v", state)
 		}
 		switch os.Getenv("SING_EBPF_TEST_SHARED_REDIRECT") {
-		case "peer":
+		case "peer", "gate", "udp_peer":
 			if state.Selected != "bpf_redirect_peer" {
 				t.Fatalf("expected peer redirect, got %+v", state)
 			}
@@ -264,6 +267,10 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		}
 	}
 	checkRedirect()
+	var checkTransmit func(bool)
+	if mode := transportTestMode(); shared && !ipv6 && (mode == "gate" || mode == "udp_peer") {
+		checkTransmit = countTestTransmits(t, d.delivery)
+	}
 	if shared && (os.Getenv("SING_EBPF_TEST_SHARED_REDIRECT") == "peer" || os.Getenv("SING_EBPF_TEST_NETKIT") == "peer") {
 		blockTestVethTransmit(t, d.delivery)
 	}
@@ -389,6 +396,9 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		stats, _ := backend.Stats()
 		t.Fatalf("large UDP reply: bytes=%d err=%v stats=%+v", count, err, stats)
 	}
+	if checkTransmit != nil {
+		checkTransmit(transportTestMode() == "gate")
+	}
 	// TCP's setup metadata is consumed on accept when the map supports it;
 	// otherwise bounded maintenance owns it. Its return record must survive.
 	var tcpClient net.Conn
@@ -408,6 +418,9 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		t.Fatal(err)
 	}
 	defer accepted.Close()
+	if checkTransmit != nil {
+		checkTransmit(true)
+	}
 	if accepted.LocalAddr().String() != endpoint || accepted.RemoteAddr().String() != tcpClient.LocalAddr().String() {
 		t.Fatalf("TCP tuple changed: %v -> %v", accepted.RemoteAddr(), accepted.LocalAddr())
 	}

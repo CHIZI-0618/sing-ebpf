@@ -155,6 +155,9 @@ func setupTCStress(t *testing.T, shared, ipv6 bool) *udpStressFixture {
 	if registerErr != nil {
 		t.Fatal(registerErr)
 	}
+	if shared {
+		selectTransportClassifier(t, backend)
+	}
 	localInterface := host.Attrs().Name
 	var sharedInterfaces []string
 	if shared {

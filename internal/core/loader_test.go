@@ -714,7 +714,7 @@ func TestRedirectPeerOnlyInSharedEthernetVariant(t *testing.T) {
 					ordinary = true
 				}
 			}
-			if peer != (program.SectionName == sharedPeerSection) || peer && !ordinary {
+			if peer != (program.SectionName == sharedPeerSection || program.SectionName == "classifier/shared_ingress_ethernet_udp_peer") || peer && !ordinary {
 				t.Fatalf("%s: peer=%v redirect=%v", program.SectionName, peer, ordinary)
 			}
 			found = found || peer
