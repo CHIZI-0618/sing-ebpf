@@ -213,3 +213,39 @@ func BenchmarkTCPAssignmentConsume(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkTCPAcceptState includes an identical map publication each time.
+// Hold a separate reference to avoid timing release queue growth.
+func BenchmarkTCPAcceptState(b *testing.B) {
+	requireEBPFIntegration(b, "measure TCP assignment and return pin")
+	backend := newTestAssignmentBackend(b)
+	src := netip.MustParseAddrPort("192.0.2.10:55555")
+	dst := netip.MustParseAddrPort("203.0.113.1:443")
+	k, _ := makeTCAssignKey(ProtocolTCP, src, dst, 0)
+	rev, _ := makeTCAssignKey(ProtocolTCP, dst, src, 0)
+	value := TCAssignment{Generation: 1}
+	if err := backend.runtime.maps["tc_return"].Put(rev, tcReturnValue{Generation: 1}); err != nil {
+		b.Fatal(err)
+	}
+	pinned, err := backend.AcquireReturnRoute(ProtocolTCP, src, dst)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer pinned.Release()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if err := updateMap(backend.flowStore.assignment.mapFD, unsafe.Pointer(&k), unsafe.Pointer(&value)); err != nil {
+			b.Fatal(err)
+		}
+		a, err := backend.LookupAssignment(ProtocolTCP, src, dst, 0, true)
+		if err != nil || a.Generation != 1 {
+			b.Fatalf("consume %+v: %v", a, err)
+		}
+		h, err := backend.AcquireReturnRoute(ProtocolTCP, src, dst)
+		if err != nil {
+			b.Fatal(err)
+		}
+		h.Release()
+	}
+}
