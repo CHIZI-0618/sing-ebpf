@@ -526,3 +526,29 @@ for uplink/downlink, small packets, concurrency and bursts; include P50/P95/P99,
 queue bytes, batch sizes, drops, CPU and memory high-water marks. Distinguish
 SOCKMAP registration from actual SK_LOOKUP attachment, retain batch/per-key
 comparisons, and report unavailable modes rather than treating them as zero.
+
+### Measuring the socket assignment path
+
+Run `BenchmarkTCIngress` in a private network namespace. New flows use unique
+source ports in bounded batches and reset the maps outside the timed region.
+A SYN retry keeps its original assignment. ACK and data runs remove the setup
+record first. Use `kernel-ns/op` to compare the same workload across builds.
+The single-run syscall cost for new tuples makes Go wall times incomparable
+with in-kernel repeats. `TestTCObjectCallSites` counts static helper sites in
+the generated ELF, including mutually exclusive branches. Verifier work and
+translated size are separate metrics.
+
+Set `SING_EBPF_SHARED_TRANSPORT=1` and run
+`TestTCSharedTransportIntegration` with the same native and peer settings
+as above. Each IPv4 or IPv6 fixture registers only its enabled family. TCP
+timings separate client dial, accept after dial, assignment consumption with
+return pinning, and total time to the first echoed byte. They include Go and
+kernel scheduling. The fixture also verifies a 32 MiB transfer each way.
+
+One-way UDP uses 1, 8, 32 and 128 flows, with up to 32 outstanding datagrams
+in total. Sender credits stay in-process. Each size and direction requires
+16,384 distinct deliveries and checks the receiving endpoint and payload.
+Latency includes queuing until the receiving application reads the packet.
+CPU ticks and context switches cover the entire guest and can be noisy.
+Compare repeated runs on the same guest and check both protocols before
+changing the default delivery path.
