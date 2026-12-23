@@ -54,7 +54,7 @@ run_required() {
 # expectations for the rest of the suite on newer guests.
 case "$(uname -r)" in
   5.10.*|5.15.*|6.1.*|6.6.*|6.12.*|6.18.*|7.*)
-    run_required .kernel-tests/core.test '^TestTCPrivateUDPMirrorTransitionIntegration$'
+    run_required .kernel-tests/core.test '^TestTCPrivateUDPMirror(Transition|Footprint)Integration$'
     SING_EBPF_TEST_SHARED_REDIRECT=peer run_required .kernel-tests/runtime.test '^TestTCSharedRedirectIntegration$'
     SING_EBPF_TEST_SHARED_REDIRECT=ordinary run_required .kernel-tests/runtime.test '^TestTCSharedRedirectIntegration$'
     ;;
@@ -92,7 +92,7 @@ case "$(uname -r)" in
     case "$(uname -r)" in
       6.18.*|7.*) modes+=(headroom) ;;
     esac
-    for mode in "${modes[@]}" denied; do
+    for mode in "${modes[@]}" denied failed_attach; do
       echo "netkit round trip: $mode"
       SING_EBPF_TEST_NETKIT="$mode" run_required .kernel-tests/runtime.test '^TestTCNetkitDeliveryIntegration$'
     done

@@ -24,16 +24,15 @@ func ordinaryRedirect(stage string) commonEBPF.BackendSelection {
 }
 
 func (d *tcDeliveryLink) selectSharedRedirect(backend *commonEBPF.TCBackend, priority uint16) error {
-	state, _ := rawTCBackend(backend).SharedRedirectCandidate()
-	if state.Requested == "" {
-		return nil
+	if d.redirect.Type() == "veth" && d.delivery.Type() == "veth" {
+		return d.probeSharedRedirect(backend, priority)
 	}
-	// Skipping netkit primary would also skip the native delivery program.
-	if d.redirect.Type() != "veth" || d.delivery.Type() != "veth" {
+	// Native delivery requires the netkit primary unless the experiment
+	// moves its gate to private ingress during attachment.
+	if state, _ := rawTCBackend(backend).SharedRedirectCandidate(); state.Requested != "" {
 		d.sharedRedirect = ordinaryRedirect("delivery_link")
-		return nil
 	}
-	return d.probeSharedRedirect(backend, priority)
+	return nil
 }
 
 func (d *tcDeliveryLink) probeSharedRedirect(backend *commonEBPF.TCBackend, priority uint16) error {

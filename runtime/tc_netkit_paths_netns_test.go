@@ -8,6 +8,8 @@ import (
 	"os"
 	"testing"
 
+	CiliumEBPF "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 	"github.com/sagernet/netlink/nl"
 	"golang.org/x/sys/unix"
 )
@@ -24,10 +26,24 @@ func netkitTestMode(t *testing.T) string {
 	t.Cleanup(func() { createTCNetkitPair, netkitExperiment, probeSharedPeer = create, experiment, probe })
 	switch mode {
 	case "native":
-	case "peer", "denied":
+	case "peer", "denied", "failed_attach":
 		netkitExperiment = func(*tcDeliveryLink) (bool, bool) { return true, false }
 		if mode == "denied" {
 			probeSharedPeer = func(*tcDeliveryLink, uint16) error { return unix.EPERM }
+		}
+		if mode == "failed_attach" {
+			attach := attachDeliveryNetkit
+			t.Cleanup(func() { attachDeliveryNetkit = attach })
+			// Only fail the peer hook following private TCX ingress.
+			// A retry with a native primary must succeed, also on repair.
+			primary := false
+			attachDeliveryNetkit = func(opts link.NetkitOptions) (link.Link, error) {
+				if opts.Attach == CiliumEBPF.AttachNetkitPeer && !primary {
+					return nil, unix.EPERM
+				}
+				primary = opts.Attach == CiliumEBPF.AttachNetkitPrimary
+				return attach(opts)
+			}
 		}
 	case "headroom":
 		createTCNetkitPair = func(host, peer string, ns int) error {
@@ -93,9 +109,10 @@ func requireNetkitMode(t *testing.T, d *tcDeliveryLink, mode string) {
 		return
 	}
 	redirect := d.sharedRedirect
+	wantFallback := map[string]string{"denied": "redirect_peer_delivery_failed", "failed_attach": "netkit_peer_attach_failed"}[mode]
 	if d.hookSelection.Selected != "netkit" || d.privateLookupLink == nil || d.udpLookupMode != "private_sk_lookup" ||
 		(mode == "peer") != (redirect.Selected == "bpf_redirect_peer") || (mode == "headroom") != d.reservedHeadroom ||
-		(mode == "denied") != (redirect.FallbackReason == "redirect_peer_delivery_failed") {
+		redirect.FallbackReason != wantFallback {
 		t.Fatalf("mode=%s hook=%+v redirect=%+v lookup=%s reserved=%v", mode, d.hookSelection, redirect, d.udpLookupMode, d.reservedHeadroom)
 	}
 }

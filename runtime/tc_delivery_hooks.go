@@ -153,13 +153,13 @@ func (d *tcDeliveryLink) attachNativeDelivery(backend *commonEBPF.TCBackend, pee
 	if err != nil {
 		return err
 	}
-	d.reservedHeadroom = reserved
 	if d.udpLookupLink != nil {
 		if err = d.udpLookupLink.Close(); err != nil {
 			return err
 		}
 		d.udpLookupLink = nil
 	}
+	d.reservedHeadroom = reserved
 	if rawTCBackend(backend).UDPEnabled() {
 		d.udpLookupSelection = nil
 		d.udpLookupMode = "private_sk_lookup"
