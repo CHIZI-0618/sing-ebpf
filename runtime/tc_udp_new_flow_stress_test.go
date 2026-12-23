@@ -802,7 +802,7 @@ func TestTCIsolatedUDPUnpublishedDatagramIntegration(t *testing.T) {
 	}{{"publishing", publish}, {"retiring", retire}} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := setupUDPStress(t, false)
-			claims := newestMapNamed(t, "sb_tc_claim")
+			claims := fixture.ownedMap(t, "sb_tc_claim")
 			var client *net.UDPConn
 			if err := fixture.clientDo(func() (err error) {
 				client, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2)})
@@ -856,32 +856,29 @@ func TestTCIsolatedUDPUnpublishedDatagramIntegration(t *testing.T) {
 	}
 }
 
-// newestMapNamed opens the most recently created BPF map called name.
-func newestMapNamed(t *testing.T, name string) *CiliumEBPF.Map {
+// Parallel kernel tests may own identically named maps. Only inject
+// claims into the backend whose sockets are used by this fixture.
+func (f *udpStressFixture) ownedMap(t *testing.T, name string) *CiliumEBPF.Map {
 	t.Helper()
-	var newest CiliumEBPF.MapID
-	for id := CiliumEBPF.MapID(0); ; {
-		next, err := CiliumEBPF.MapGetNextID(id)
+	resources := f.backend.RuntimeResources()
+	if resources.Error != nil {
+		t.Fatal(resources.Error)
+	}
+	for _, resource := range resources.Maps {
+		candidate, err := CiliumEBPF.NewMapFromID(resource.ID)
 		if err != nil {
-			break
+			t.Fatal(err)
 		}
-		id = next
-		candidate, err := CiliumEBPF.NewMapFromID(id)
-		if err != nil {
-			continue
-		}
-		if info, err := candidate.Info(); err == nil && info.Name == name {
-			newest = id
+		info, err := candidate.Info()
+		if err == nil && info.Name == name {
+			t.Cleanup(func() { candidate.Close() })
+			return candidate
 		}
 		candidate.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	if newest == 0 {
-		t.Fatalf("no BPF map named %s", name)
-	}
-	found, err := CiliumEBPF.NewMapFromID(newest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { found.Close() })
-	return found
+	t.Fatalf("backend has no BPF map named %s", name)
+	return nil
 }
