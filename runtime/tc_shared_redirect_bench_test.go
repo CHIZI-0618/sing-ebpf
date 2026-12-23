@@ -147,4 +147,10 @@ func TestTCSharedRedirectWindowIntegration(t *testing.T) {
 	if !t.Failed() {
 		t.Logf("shared_window flows=%d bytes=1200 delivered=%d pps=%.0f host_cpu_ns_per_reply=%d", flows, flows*packets, flows*packets/elapsed.Seconds(), (readCPUBusyNS()-cpu)/(flows*packets))
 	}
+	if os.Getenv("SING_EBPF_TEST_NETKIT") != "" {
+		key, err := f.ownedMap(t, "sb_tc_udplook").NextKeyBytes(nil)
+		if err != nil || key != nil {
+			t.Fatalf("private delivery populated the UDP mirror: key=%x err=%v", key, err)
+		}
+	}
 }

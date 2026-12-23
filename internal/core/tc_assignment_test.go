@@ -806,3 +806,43 @@ func TestLookupAssignmentWaitsForItsPublisher(t *testing.T) {
 		t.Fatal("the published record was not found")
 	}
 }
+
+func TestTCPrivateAssignmentCleanup(t *testing.T) {
+	for _, mode := range []string{"consume", "sweep", "claim"} {
+		t.Run(mode, func(t *testing.T) {
+			b := newTestAssignmentBackend(t)
+			b.flowStore.assignment.capacity = 64
+			if mode == "claim" {
+				b.flowStore.assignment.consumeMode.Store(mapLookupAndDeleteUnsupported)
+			}
+			source := netip.MustParseAddrPort("192.0.2.10:53001")
+			destination := netip.MustParseAddrPort("203.0.113.20:53")
+			key, err := makeTCAssignKey(ProtocolUDP, source, destination, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assignment := TCAssignment{LastSeenNS: 1, Generation: 1, Path: TCPathShared | tcPathNoMirror}
+			writeTestAssignment(t, b, ProtocolUDP, source, destination, 0, assignment)
+			// A private record never owns this slot, even after switching
+			// back to tuple lookup. Equal generations catch an accidental
+			// lookup-and-delete followed by conditional restoration.
+			sentinel := TCAssignment{Generation: 1, InterfaceIndex: 17}
+			mirror := b.runtime.maps["tc_udp_lookup"]
+			if err = mirror.Put(key, sentinel); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "consume" {
+				got, err := b.LookupAssignment(ProtocolUDP, source, destination, 0, true)
+				if err != nil || got.Path != TCPathShared {
+					t.Fatalf("consume %+v: %v", got, err)
+				}
+			} else if result, err := b.SweepFlows(time.Nanosecond, 64); err != nil || result.Removed != 1 {
+				t.Fatalf("sweep %+v: %v", result, err)
+			}
+			var got TCAssignment
+			if err = mirror.Lookup(key, &got); err != nil || got != sentinel {
+				t.Fatalf("foreign mirror changed: %+v err=%v", got, err)
+			}
+		})
+	}
+}

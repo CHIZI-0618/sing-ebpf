@@ -768,3 +768,33 @@ func TestTCSharedRedirectSelection(t *testing.T) {
 		t.Fatalf("lost load error: %v", err)
 	}
 }
+
+func TestTCNetkitReturnHeadroom(t *testing.T) {
+	for _, load := range []func() (*CiliumEBPF.CollectionSpec, error){loadTC, loadTCStorage} {
+		spec, err := load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for section, want := range map[string]int{"classifier/isolated_return": 2, "classifier/netkit_reserved_return": 0} {
+			found := false
+			for _, program := range spec.Programs {
+				if program.SectionName != section {
+					continue
+				}
+				found = true
+				calls := 0
+				for _, ins := range program.Instructions {
+					if ins.IsBuiltinCall() && asm.BuiltinFunc(ins.Constant) == asm.FnSkbAdjustRoom {
+						calls++
+					}
+				}
+				if calls != want {
+					t.Fatalf("%s adjusts room %d times, want %d", section, calls, want)
+				}
+			}
+			if !found {
+				t.Fatalf("missing %s", section)
+			}
+		}
+	}
+}

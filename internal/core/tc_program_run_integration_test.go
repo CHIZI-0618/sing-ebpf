@@ -581,3 +581,62 @@ func TestTCPrivateUDPMirrorTransitionIntegration(t *testing.T) {
 		previous = current
 	}
 }
+
+// Compare actual non-preallocated map entries after identical bursts. Memlock
+// accounting varies by kernel, so only the entry counts are assertions.
+func TestTCPrivateUDPMirrorFootprintIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "measure UDP listener mirror occupancy")
+	requireTCSocketAssignment(t)
+	const flows = 4096
+	for _, private := range []bool{false, true} {
+		t.Run(map[bool]string{false: "tuple", true: "private"}[private], func(t *testing.T) {
+			policy, err := CompileActionPolicy(ActionPolicy{Shared: ActionScope{Default: DecisionIntercept}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := PrepareTC(TCConfig{ListenerPort: 65531, EnableShared: true, EnableIPv4: true, EnableUDP: true, Policy: policy, AssignmentCapacity: flows})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+			if err = b.SetDeliveryTarget(1, MACAddress{}, false, private); err != nil {
+				t.Fatal(err)
+			}
+			if err = b.Enable(); err != nil {
+				t.Fatal(err)
+			}
+			for i := range flows {
+				packet := checksumTestUDPPacket(netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("203.0.113.22"), uint16(20000+i), 443, false)
+				if action, _ := runTCProgram(t, b.runtime.programs[tcProgramSharedIngressEthernet], packet); action != testTCActRedirect {
+					t.Fatalf("flow %d action %d", i, action)
+				}
+			}
+			for _, name := range []string{"tc_assignment", "tc_udp_lookup"} {
+				m := b.runtime.maps[name]
+				info, err := m.Info()
+				if err != nil {
+					t.Fatal(err)
+				}
+				memory, available := info.Memlock()
+				iterator := m.Iterate()
+				var key tcAssignKey
+				var value TCAssignment
+				count := 0
+				for iterator.Next(&key, &value) {
+					count++
+				}
+				if err = iterator.Err(); err != nil {
+					t.Fatal(err)
+				}
+				want := flows
+				if name == "tc_udp_lookup" && private {
+					want = 0
+				}
+				t.Logf("%s entries=%d memlock_bytes=%d available=%v", name, count, memory, available)
+				if count != want {
+					t.Fatalf("%s: want %d entries", name, want)
+				}
+			}
+		})
+	}
+}
