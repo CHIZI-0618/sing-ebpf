@@ -179,6 +179,22 @@ and programs before trying TCX ingress, then clsact ingress. Veth uses the same
 TCX/clsact fallback. A failed setup of that chain rolls back the pair before
 trying veth. Link selection alone is not evidence of a measured performance gain.
 
+For shared Ethernet ingress on veth, the runtime probes the SCHED_CLS
+`bpf_redirect_peer` helper and loads a dedicated classifier. Before publishing
+each new pair it sends an experimental Ethernet frame from the private end.
+A temporary host ingress program reflects it to the private peer. The probe
+must receive the frame on private ingress and detach the temporary hook.
+A failed probe or rejected classifier keeps `bpf_redirect`. A failed detach
+aborts setup so the pair can be cleaned up safely.
+
+The peer helper skips the host veth transmit path. The private ingress hook
+still runs. The control map stores the verified choice in the high bit of the
+positive delivery ifindex so switching pairs cannot apply it to a different
+target. Local egress, raw-IP and VLAN traffic retain ordinary redirect, as do
+netkit pairs, whose native primary hook must see transmitted packets.
+The kernel resolves the peer after the classifier returns. There is no retry
+of an individual packet after that point.
+
 The host end takes no part in the host's routing. It is up but kept dormant (RFC
 2863 link mode), so it never reports `IFF_RUNNING`: IPv6 address configuration
 does not start on it, and DHCP clients and network managers, which wait for a

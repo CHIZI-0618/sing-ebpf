@@ -33,7 +33,14 @@ commands can remain unverified until their first actual operation.
 
 Read TCX/clsact and Ethernet/raw-IP evidence per attachment. Read netkit/veth
 from `delivery_link` selection and native netkit/TCX/clsact from `delivery_hook`.
-Do not infer either from a kernel version or configured
+For shared socket assignment, `shared_redirect` records `bpf_redirect_peer`
+or `bpf_redirect`. The summary describes Ethernet when multiple frame types
+are present. Check each attachment for its own selection. VLAN packets still
+use ordinary redirect. A failed helper probe, object load or pair probe reports
+`redirect_peer_unavailable`, `redirect_peer_load_failed` or
+`redirect_peer_delivery_failed`, respectively. Netkit and raw-IP select
+ordinary redirect directly.
+Do not infer the selected path from a kernel version or configured
 priority. Snapshots copy state rather than reprobe or enumerate packet state.
 
 ## Self-bypass

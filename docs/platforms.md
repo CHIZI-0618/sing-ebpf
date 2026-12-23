@@ -51,6 +51,11 @@ the pinned 4.19.325 stable kernel. That does not establish support on earlier
 4.19 patches. `bpf_sk_assign` entered mainline in 5.7; a kernel without that
 capability or a backport cannot use the TC assignment path.
 
+Linux 5.10 introduced `bpf_redirect_peer`. Shared socket assignment can use
+it on veth after a successful delivery probe. The probe needs an AF_PACKET
+raw socket (`CONFIG_PACKET` and `CAP_NET_RAW`) and TCX or clsact. A restricted
+Android policy can block the probe without preventing ordinary delivery.
+
 Netkit entered mainline in 6.7 with `CONFIG_NETKIT`. The runtime attempts a
 complete L2 netkit setup and falls back to veth after rejected setup. This does
 not increase the older veth path's feature floor. TCX remains optional at every
@@ -59,7 +64,8 @@ priority. Version boundaries describe upstream facilities, not positive probes.
 The compatibility workflow pins restricted 4.19.325 and 5.4.290 profiles,
 full-path 5.10.240, 5.15.227, 6.1.194 and 6.6.110 profiles, and NETKIT-enabled
 6.12.121, 6.18.67 and 7.3.8 profiles. Linux 5.15 and 6.1 cover major Android
-GKI generations and close otherwise large compatibility gaps. The newer
+GKI generations and close otherwise large compatibility gaps. Each full-path guest also tests shared veth peer delivery and forced probe
+failure with IPv4 and IPv6. The newer
 profiles require actual native netkit delivery and
 exercise partial native-hook failure followed by TCX fallback; older
 ones exercise veth where socket assignment is supported. See
