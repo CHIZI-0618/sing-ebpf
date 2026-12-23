@@ -36,7 +36,7 @@ func testSharedSourceActions(t *testing.T, assignment bool) {
 					scope := ActionScope{Default: defaultAction}
 					if rules {
 						scope.SourceCIDR = []CIDRDecision{{Prefix: netip.MustParsePrefix(include), Action: DecisionIntercept}, {Prefix: netip.MustParsePrefix(exclude), Action: DecisionPass}}
-						scope.SourceMAC = []MACDecision{{MACAddress{2, 0, 0, 0, 0, 1}, DecisionIntercept}, {MACAddress{2, 0, 0, 0, 0, 3}, DecisionPass}}
+						scope.SourceMAC = []MACDecision{{Address: MACAddress{2, 0, 0, 0, 0, 1}, Action: DecisionIntercept}, {Address: MACAddress{2, 0, 0, 0, 0, 3}, Action: DecisionPass}}
 					}
 					policy, err := CompileActionPolicy(ActionPolicy{Shared: scope})
 					if err != nil {
