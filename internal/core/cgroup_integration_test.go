@@ -185,9 +185,13 @@ func TestCgroupUDPRecoverySweepRemovesExpiredEntries(t *testing.T) {
 
 func TestCgroupUDPRecoverySweepAccountsAcrossPartialPasses(t *testing.T) {
 	requireEBPFIntegration(t, "test bounded cgroup recovery accounting")
+	// Older common LRU maps refill up to 128 entries per CPU. With a
+	// tiny map a CPU migration while seeding can evict an earlier insert.
+	// Leave room for three independent refills without changing the budget.
+	const capacity = 512
 	m, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{
 		Type: CiliumEBPF.LRUHash, KeySize: uint32(unsafe.Sizeof(listenerLookupKey{})),
-		ValueSize: uint32(unsafe.Sizeof(originalDestinationValue{})), MaxEntries: 64,
+		ValueSize: uint32(unsafe.Sizeof(originalDestinationValue{})), MaxEntries: capacity,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -195,16 +199,26 @@ func TestCgroupUDPRecoverySweepAccountsAcrossPartialPasses(t *testing.T) {
 	defer m.Close()
 	backend := &CgroupBackend{
 		runtime:          &cgroupRuntime{maps: map[string]*CiliumEBPF.Map{"cgroup_udp_recovery": m}},
-		udpRecoveryMapFD: m.FD(), mapCapacity: CgroupMapCapacity{UDPRedirect: 64},
+		udpRecoveryMapFD: m.FD(), mapCapacity: CgroupMapCapacity{UDPRedirect: capacity},
 	}
 	backend.recovery.scratch.lookupSupport.mode.Store(mapBatchUnsupported)
+	var keys []listenerLookupKey
 	for port := uint16(41000); port < 41003; port++ {
 		key, err := makeListenerLookupKey(ProtocolUDP, netip.AddrPortFrom(netip.MustParseAddr("127.128.0.1"), port))
 		if err != nil {
 			t.Fatal(err)
 		}
+		keys = append(keys, key)
 		if err = m.Put(key, originalDestinationValue{CreatedAtNS: 1}); err != nil {
 			t.Fatal(err)
+		}
+	}
+	// Establish that all entries survived insertion before attributing
+	// any removals to the per-key sweep.
+	for _, key := range keys {
+		var v originalDestinationValue
+		if err := m.Lookup(key, &v); err != nil || v.CreatedAtNS != 1 {
+			t.Fatalf("recovery fixture before sweep port=%d created=%d: %v", key.ListenerPort, v.CreatedAtNS, err)
 		}
 	}
 	var removed uint32
@@ -214,7 +228,13 @@ func TestCgroupUDPRecoverySweepAccountsAcrossPartialPasses(t *testing.T) {
 			t.Fatal(err)
 		}
 		removed += result.Removed
+		if result.Scanned > 1 {
+			t.Fatalf("scanned %d entries with budget 1", result.Scanned)
+		}
 		if result.Complete {
+			if key, err := m.NextKeyBytes(nil); err != nil || key != nil {
+				t.Fatalf("recovery map after sweep key=%x: %v", key, err)
+			}
 			if removed != 3 || result.Usage.Entries != 0 {
 				t.Fatalf("removed=%d final usage=%+v, want 3/0", removed, result.Usage)
 			}
