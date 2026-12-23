@@ -5,6 +5,7 @@ package core
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"net/netip"
 	"testing"
 	"time"
@@ -526,5 +527,57 @@ func TestTCIsolatedSharedReturnIntegration(t *testing.T) {
 	}
 	if !bytes.Equal(output[12:], reply[12:]) {
 		t.Fatalf("reply payload changed:\n got %x\nwant %x", output[12:], reply[12:])
+	}
+}
+
+// Drive the same tuple through both delivery modes. The consumer sees the
+// same path and cookie, while lookup must never depend on an absent mirror.
+func TestTCPrivateUDPMirrorTransitionIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "test private UDP assignment publication")
+	requireTCSocketAssignment(t)
+	policy, err := CompileActionPolicy(ActionPolicy{Shared: ActionScope{Default: DecisionIntercept}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := PrepareTC(TCConfig{ListenerPort: 65531, EnableShared: true, EnableIPv4: true, EnableUDP: true, Policy: policy, AssignmentCapacity: 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	source, dest := netip.MustParseAddrPort("192.0.2.1:42000"), netip.MustParseAddrPort("203.0.113.22:443")
+	packet := checksumTestUDPPacket(source.Addr(), dest.Addr(), source.Port(), dest.Port(), false)
+	key, err := makeTCAssignKey(ProtocolUDP, source, dest, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	var previous TCAssignment
+	for i, step := range []struct{ private, release, mirrored bool }{
+		{true, false, false}, {false, false, false}, {false, true, true}, {true, true, false}, {false, true, true},
+	} {
+		if err = b.SetDeliveryTarget(1, MACAddress{}, false, step.private); err != nil {
+			t.Fatal(err)
+		}
+		if step.release {
+			if ok, err := b.RemoveAssignmentIfMatch(ProtocolUDP, source, dest, 0, previous); err != nil || !ok {
+				t.Fatalf("step %d release=%v err=%v", i, ok, err)
+			}
+		}
+		action, _ := runTCProgram(t, b.runtime.programs[tcProgramSharedIngressEthernet], packet)
+		if action != testTCActRedirect {
+			t.Fatalf("step %d action=%d", i, action)
+		}
+		current, err := b.LookupAssignment(ProtocolUDP, source, dest, 0, false)
+		if err != nil || current.Path != TCPathShared || current.SourceMACValid != 1 || (i > 0 && (current.Generation == previous.Generation) == step.release) {
+			t.Fatalf("step %d assignment=%+v previous=%+v err=%v", i, current, previous, err)
+		}
+		var mirror TCAssignment
+		err = b.runtime.maps["tc_udp_lookup"].Lookup(&key, &mirror)
+		if step.mirrored && (err != nil || current.Generation != mirror.Generation) || !step.mirrored && !errors.Is(err, CiliumEBPF.ErrKeyNotExist) {
+			t.Fatalf("step %d mirror=%+v err=%v", i, mirror, err)
+		}
+		previous = current
 	}
 }

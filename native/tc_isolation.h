@@ -123,11 +123,12 @@ NOINLINE int prepare_isolated(struct __sk_buff *skb, const struct sb_tc_control 
         // generation or release mark fails the comparison and takes the full
         // path below.
         if (previous != 0 && previous->socket_cookie == cookie && previous->ifindex == value.ifindex &&
-            previous->path == path && previous->source_mac_valid == source_mac_valid &&
+            (previous->path & ~SB_TC_PATH_NO_MIRROR) == path && previous->source_mac_valid == source_mac_valid &&
             previous->network_generation == control->network_generation &&
             source_mac_equal(previous->source_mac, value.destination_mac) &&
             (now <= previous->last_seen_ns || now - previous->last_seen_ns < SB_TC_ACTIVITY_REFRESH_NS))
-            return deliver_isolated(skb, control, ethernet, flow->protocol == IPPROTO_UDP_VALUE);
+            return deliver_isolated(skb, control, ethernet, flow->protocol == IPPROTO_UDP_VALUE &&
+                !(previous->path & SB_TC_PATH_NO_MIRROR));
     }
     struct sb_tc_assign_key reverse;
     reverse_flow(&reverse, flow);
@@ -172,11 +173,12 @@ NOINLINE int prepare_isolated(struct __sk_buff *skb, const struct sb_tc_control 
     // A released record never matches: the network generation it carries has
     // the release bit set, so its next packet republishes it below.
     if (previous != 0 && previous->socket_cookie == cookie && previous->ifindex == value.ifindex &&
-        previous->path == path && previous->source_mac_valid == assignment.source_mac_valid &&
+        (previous->path & ~SB_TC_PATH_NO_MIRROR) == path && previous->source_mac_valid == assignment.source_mac_valid &&
         previous->network_generation == assignment.network_generation &&
         source_mac_equal(previous->source_mac, assignment.source_mac)) {
-        // A UDP assignment is admitted only after its mirror is published, so
-        // stable packets reuse it without a map write. Only idle maintenance
+        // Keep the original publication mode for this incarnation. After
+        // fallback a mirrorless record uses the TC listener directly, even
+        // when a tuple lookup program is attached. Only idle maintenance
         // can retire a current incarnation, and only after the activity stamp
         // went stale, which every stamp refresh rechecks: the refresh comes
         // first, so either the reclaimer's recheck sees it and keeps the
@@ -188,7 +190,7 @@ NOINLINE int prepare_isolated(struct __sk_buff *skb, const struct sb_tc_control 
             if (retiring != 0 && retiring->state == SB_TC_ASSIGNMENT_CLAIM_RETIRE)
                 return deliver_isolated(skb, control, ethernet, false);
         }
-        return deliver_isolated(skb, control, ethernet, udp_flow);
+        return deliver_isolated(skb, control, ethernet, udp_flow && !(previous->path & SB_TC_PATH_NO_MIRROR));
     }
     struct sb_tc_assignment_claim claim = {
         .socket_cookie = cookie, .generation = assignment.generation,
@@ -220,24 +222,30 @@ NOINLINE int prepare_isolated(struct __sk_buff *skb, const struct sb_tc_control 
     // The publication claim fences the tuple before its UDP mirror is
     // changed. If the mirror cannot be admitted, keep the old assignment (if
     // any) and use the established TC lookup path for this packet.
+    // A private entry gate selects the listener independently of the tuple.
+    // Retain the publication mode in the assignment, never in return flags.
+    bool mirror = udp_flow && !(control->flags & SB_TC_FLAG_PRIVATE_LOOKUP);
+    if (udp_flow && !mirror) assignment.path |= SB_TC_PATH_NO_MIRROR;
+    bool previous_mirror = udp_flow && previous && !(previous->path & SB_TC_PATH_NO_MIRROR);
     struct sb_tc_assign_key lookup_key = *flow;
     lookup_key.interface_index = 0U;
-    if (udp_flow && map_update(&tc_udp_lookup, &lookup_key, &assignment, BPF_ANY) != 0) {
+    if (mirror && map_update(&tc_udp_lookup, &lookup_key, &assignment, BPF_ANY) != 0) {
         map_delete(&tc_assignment_claim, flow);
         increment_stat(SB_TC_STAT_ASSIGNMENT_UPDATE_FAILURE);
         return deliver_isolated(skb, control, ethernet, false);
     }
     if (map_update(&tc_assignment, flow, &assignment, BPF_ANY) != 0) {
-        map_delete(&tc_assignment_claim, flow);
-        if (udp_flow) {
-            if (previous != 0) map_update(&tc_udp_lookup, &lookup_key, previous, BPF_ANY);
+        if (mirror) {
+            if (previous_mirror && previous) map_update(&tc_udp_lookup, &lookup_key, previous, BPF_ANY);
             else map_delete(&tc_udp_lookup, &lookup_key);
         }
+        map_delete(&tc_assignment_claim, flow);
         increment_stat(SB_TC_STAT_ASSIGNMENT_UPDATE_FAILURE);
         return TC_ACT_SHOT;
     }
+    if (!mirror && previous_mirror) map_delete(&tc_udp_lookup, &lookup_key);
     map_delete(&tc_assignment_claim, flow);
-    return deliver_isolated(skb, control, ethernet, udp_flow);
+    return deliver_isolated(skb, control, ethernet, mirror);
 }
 
 // Delivered frames carry the delivery peer's MAC and arrive as PACKET_HOST;

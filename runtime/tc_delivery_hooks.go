@@ -100,9 +100,10 @@ func (d *tcDeliveryLink) attachNativeDelivery(backend *commonEBPF.TCBackend) err
 		if attachErr != nil {
 			return attachErr
 		}
-		if attached != nil {
-			d.privateLookupLink = attached
+		if attached == nil {
+			return E.New("missing private lookup link")
 		}
+		d.privateLookupLink = attached
 		return nil
 	})
 	if err != nil {
@@ -126,6 +127,9 @@ func (d *tcDeliveryLink) attachNativeDelivery(backend *commonEBPF.TCBackend) err
 			return err
 		}
 		d.udpLookupLink = nil
+	}
+	if rawTCBackend(backend).UDPEnabled() {
+		d.udpLookupSelection = nil
 		d.udpLookupMode = "private_sk_lookup"
 		d.udpLookupFallback = ""
 	}

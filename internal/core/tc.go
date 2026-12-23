@@ -94,6 +94,7 @@ const (
 	tcFlagSharedBypassPort = 1 << 21
 	tcFlagSharedBypassIPv4 = 1 << 22
 	tcFlagSharedBypassIPv6 = 1 << 23
+	tcFlagPrivateLookup    = 1 << 24
 )
 
 const (
@@ -726,11 +727,11 @@ func (b *TCBackend) Disable() error {
 }
 
 func (b *TCBackend) SetDeliveryInterface(interfaceIndex uint32, hardwareAddress MACAddress) error {
-	return b.SetDeliveryTarget(interfaceIndex, hardwareAddress, false)
+	return b.SetDeliveryTarget(interfaceIndex, hardwareAddress, false, false)
 }
 
 // SetDeliveryTarget publishes the forwarding mode with the pair it was verified on.
-func (b *TCBackend) SetDeliveryTarget(interfaceIndex uint32, hardwareAddress MACAddress, peer bool) error {
+func (b *TCBackend) SetDeliveryTarget(interfaceIndex uint32, hardwareAddress MACAddress, peer, privateLookup bool) error {
 	b.access.Lock()
 	defer b.access.Unlock()
 	if err := b.requireUsableLocked(); err != nil {
@@ -745,6 +746,10 @@ func (b *TCBackend) SetDeliveryTarget(interfaceIndex uint32, hardwareAddress MAC
 			return E.New("TC peer redirection is unavailable")
 		}
 		interfaceIndex |= tcDeliveryPeer
+	}
+	b.control.Flags &^= tcFlagPrivateLookup
+	if privateLookup && b.control.Flags&tcFlagUDP != 0 {
+		b.control.Flags |= tcFlagPrivateLookup
 	}
 	b.control.DeliveryInterface = interfaceIndex
 	b.control.DeliveryMAC = hardwareAddress

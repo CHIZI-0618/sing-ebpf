@@ -65,6 +65,7 @@
 #define SB_TC_FLAG_SHARED_BYPASS_PORT (1U << 21)
 #define SB_TC_FLAG_SHARED_BYPASS_IPV4 (1U << 22)
 #define SB_TC_FLAG_SHARED_BYPASS_IPV6 (1U << 23)
+#define SB_TC_FLAG_PRIVATE_LOOKUP (1U << 24)
 
 // Linux interface indices are positive signed ints. Keep the peer choice
 // and the target in one word across live delivery pair replacements.
@@ -85,7 +86,7 @@
 
 #define SB_TC_PATH_SHARED 1U
 #define SB_TC_PATH_DELIVERY 2U
-#define SB_TC_PATH_SOURCE_MAC_VALID 0x80U
+#define SB_TC_PATH_NO_MIRROR 0x80U
 
 #define SB_TC_STAT_SOCKET_LOOKUP_FAILURE 0U
 #define SB_TC_STAT_SK_ASSIGN_FAILURE 1U

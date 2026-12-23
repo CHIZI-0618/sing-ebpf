@@ -58,6 +58,14 @@ const (
 // delete either.
 const tcAssignmentReleased uint32 = ^networkGenerationMask
 
+// Stored only in the kernel assignment path byte, never in the public path.
+// Cleanup follows the incarnation even if delivery has since been replaced.
+const tcPathNoMirror uint8 = 1 << 7
+
+func (a TCAssignment) hasMirror(protocol uint8) bool {
+	return protocol == ProtocolUDP && a.Path&tcPathNoMirror == 0
+}
+
 const tcReleasedAssignmentGrace = 2 * time.Second
 
 // Publishing a record takes the kernel about a microsecond, or as long as the
@@ -208,10 +216,13 @@ func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.A
 	}
 	if remove && protocol != ProtocolTCP {
 		_ = deleteMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key))
-		lookupKey := key
-		lookupKey.InterfaceIndex = 0
-		_ = deleteMap(b.flowStore.assignment.udpLookupFD, unsafe.Pointer(&lookupKey))
+		if assignment.hasMirror(protocol) {
+			lookupKey := key
+			lookupKey.InterfaceIndex = 0
+			_ = deleteMap(b.flowStore.assignment.udpLookupFD, unsafe.Pointer(&lookupKey))
+		}
 	}
+	assignment.Path &^= tcPathNoMirror
 	return assignment, nil
 }
 
@@ -308,6 +319,8 @@ func (b *TCBackend) RemoveAssignmentIfMatch(protocol uint8, source, destination 
 // release mark are state of one incarnation, not part of its identity.
 func sameTCAssignment(left, right TCAssignment) bool {
 	left.LastSeenNS, right.LastSeenNS = 0, 0
+	left.Path &^= tcPathNoMirror
+	right.Path &^= tcPathNoMirror
 	left.NetworkGeneration &= networkGenerationMask
 	right.NetworkGeneration &= networkGenerationMask
 	return left == right
@@ -399,9 +412,11 @@ func (b *TCBackend) removeCurrentAssignment(key tcAssignKey, current TCAssignmen
 		result.Failure = TCFlowSweepFailureDelete
 		return false, err
 	}
-	lookupKey := key
-	lookupKey.InterfaceIndex = 0
-	_ = deleteMap(b.flowStore.assignment.udpLookupFD, unsafe.Pointer(&lookupKey))
+	if fenced.hasMirror(key.Protocol) {
+		lookupKey := key
+		lookupKey.InterfaceIndex = 0
+		_ = deleteMap(b.flowStore.assignment.udpLookupFD, unsafe.Pointer(&lookupKey))
+	}
 	_ = deleteMap(claimMap.FD(), unsafe.Pointer(&key))
 	result.Removed++
 	return true, nil
@@ -432,7 +447,7 @@ func (b *TCBackend) takeAssignment(key tcAssignKey, current TCAssignment, staleB
 		result.InFlight++
 		return false, true, b.restoreAssignment(store.mapFD, key, taken, result)
 	}
-	if key.Protocol == ProtocolUDP {
+	if taken.hasMirror(key.Protocol) {
 		mirrorKey := key
 		mirrorKey.InterfaceIndex = 0
 		var mirror TCAssignment
