@@ -157,6 +157,8 @@ func TestTCLocalBypassMarkProgramRunIntegration(t *testing.T) {
 		EnableLocal:       true,
 		EnableIPv4:        true,
 		EnableTCP:         true,
+		EnableUDP:         true,
+		EnableLocalIPv6:   true,
 		DeliveryInterface: 1,
 		Policy:            policy,
 		BypassMarks:       []MarkMatch{{Mark: 0x40000000, Mask: 0xf0000000}},
@@ -169,26 +171,44 @@ func TestTCLocalBypassMarkProgramRunIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	program := backend.LocalEgressProgram(TCLinkFramingEthernet)
-	packet := testIPv4TCPPacket(netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("198.51.100.10"), 53000, 443)
-	for _, test := range []struct {
-		name string
-		mark uint32
-		want uint32
-	}{
-		{name: "matched mark bypasses", mark: 0x4abc1234, want: testTCActUnspec},
-		{name: "unmatched mark follows policy", mark: 0x1abc1234, want: testTCActRedirect},
+	src4, dst4 := netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("198.51.100.10")
+	src6, dst6 := netip.MustParseAddr("2001:db8:1::10"), netip.MustParseAddr("2001:db8:2::10")
+	for name, packet := range map[string][]byte{
+		"tcp4": testIPv4TCPPacket(src4, dst4, 53000, 443),
+		"udp4": checksumTestUDPPacket(src4, dst4, 53001, 443, false),
+		"tcp6": testIPv6TCPPacket(src6, dst6, 53002, 443, nil),
+		"udp6": checksumTestUDPPacket(src6, dst6, 53003, 443, false),
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			context := tcTestRunContext{Mark: test.mark}
-			options := &CiliumEBPF.RunOptions{Data: packet, DataOut: make([]byte, len(packet)+256), Context: context}
-			action, runErr := program.Run(options)
-			if runErr != nil {
-				t.Fatal(runErr)
-			}
-			if action != test.want {
-				t.Fatalf("TC action=%d, want %d", action, test.want)
-			}
-		})
+		for _, test := range []struct {
+			name string
+			mark uint32
+			want uint32
+		}{
+			{name: "matched mark bypasses", mark: 0x4abc1234, want: testTCActUnspec},
+			{name: "cleared mark follows policy", mark: 0, want: testTCActRedirect},
+			{name: "lower routing bits alone follow policy", mark: 0x000f1234, want: testTCActRedirect},
+			{name: "unmatched mark follows policy", mark: 0x1abc1234, want: testTCActRedirect},
+		} {
+			t.Run(name+"/"+test.name, func(t *testing.T) {
+				context := tcTestRunContext{Mark: test.mark}
+				// Leave room for newer kernels to return the full __sk_buff.
+				var output struct {
+					tcTestRunContext
+					Padding [64]uint32
+				}
+				options := &CiliumEBPF.RunOptions{ContextOut: &output, Data: packet, DataOut: make([]byte, len(packet)+256), Context: context}
+				action, runErr := program.Run(options)
+				if runErr != nil {
+					t.Fatal(runErr)
+				}
+				if output.Mark != test.mark {
+					t.Fatalf("mark changed from %#x to %#x", test.mark, output.Mark)
+				}
+				if action != test.want {
+					t.Fatalf("TC action=%d, want %d", action, test.want)
+				}
+			})
+		}
 	}
 }
 
