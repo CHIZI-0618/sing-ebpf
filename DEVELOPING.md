@@ -454,9 +454,8 @@ commit.
 
 ## Compatibility CI and performance evidence
 
-`Kernel compatibility` builds checksum-pinned 4.19.325, 5.4.290, 5.10.240 and
-6.6.110 kernels with vmtest 0.18.0, plus NETKIT-enabled 6.12.121, 6.18.67
-and 7.3.8 kernels with vmtest 0.18.0:
+`Kernel compatibility` runs checksum-pinned Linux 4.19.325, 5.4.290, 5.10.240,
+5.15.227, 6.1.194, 6.6.110, 6.12.121, 6.18.67 and 7.3.8 with vmtest 0.18.0.
 
 - 4.19 is a restricted profile: cgroup and shared packet-rewrite TCP/UDP,
   including IPv4/IPv6 object loads, policy fixtures, real bidirectional traffic,
@@ -467,7 +466,7 @@ and 7.3.8 kernels with vmtest 0.18.0:
 - 5.4 additionally requires cgroup UDP recovery tests and shared rewrite
   ICMP/clsact replacement. Both legacy
   profiles require packet-rewrite zero-checksum/partial-checksum delivery.
-- 5.10/6.6 run the full namespace suite with optional TCX fallback.
+- 5.10/5.15/6.1/6.6 run the full namespace suite with optional TCX fallback.
 - 6.12/6.18/7.3 run the full namespace suite and require the isolated delivery
   transaction to select the L2 netkit pair; the older profiles prove the veth
   fallback remains operational.
@@ -476,6 +475,26 @@ The 4.19/5.4 selections fail on skipped or empty test runs. The IPv4/IPv6 veth
 round-trip fixture uses static neighbors to isolate token rewriting from ARP/NDP
 policy. Host tests do not prove these guest jobs, OpenWrt firmware, physical NIC
 offloads or Android vendor kernels passed; check their logs and device evidence.
+
+The netkit guests compare native delivery with a shared Ethernet
+`bpf_redirect_peer` trial. The trial moves frame validation from the primary
+hook to private TCX ingress and keeps the native peer return hook. An actual
+frame must cross the namespace boundary. Probe rejection and a failed return
+hook attachment must both restore ordinary native delivery. The 6.18 and 7.3
+guests also request 128 bytes of headroom, check both devices with RTM_GETLINK
+and exercise a return program without the two compatibility adjustments.
+These trials run only in integration tests. Attribute readback and guest
+traffic cannot establish the headroom of every skb on a vendor driver.
+
+For a local comparison, run the integration binaries in an isolated test
+environment as in `.github/scripts/run-kernel-tests.sh`. Use
+`SING_EBPF_TEST_NETKIT=native`, `peer` or `headroom` with
+`SING_EBPF_SHARED_LATENCY=1`. Compare three interleaved rounds of IPv4 UDP
+echo latency (64, 512 and 1200 bytes) and eight flows with one outstanding
+datagram each (20,000 replies). The window test also checks the private
+mirror is empty. `TestTCPrivateUDPMirrorFootprintIntegration` compares
+4,096 new assignments with and without the mirror on the same kernel.
+Compare entry counts separately from kernel-specific memory accounting.
 
 Benchmark without concurrent compilation:
 `go test -bench BenchmarkOOBBatchReceive -benchmem ./common/udpio` in sing-box,

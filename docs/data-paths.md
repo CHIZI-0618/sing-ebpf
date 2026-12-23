@@ -234,12 +234,20 @@ Native netkit uses a separate private-entry lookup object. Its frozen gate
 contains the private peer ifindex and network generation. The primary hook
 accepts only frames the selecting programs marked, whether or not their
 assignment is published yet; the namespace hook requires that ingress and the
-current generation before choosing a TCP or UDP listener. This replaces the UDP five-tuple HASH lookup with a
-single-entry ARRAY lookup. A network handover revokes the old gate and creates
+current generation before choosing a TCP or UDP listener. This replaces the
+UDP five-tuple HASH lookup with a single-entry ARRAY lookup. A network handover revokes the old gate and creates
 a new pair, preventing queued packets on a retired entry from matching a new
 generation. `TCRuntime.SetNetworkGeneration` coordinates that replacement;
 direct backend changes are detected by the health check. Legacy TC delivery
 retains its tuple/generation validation and direct-listener fallbacks.
+
+With the private gate attached, new UDP assignments skip publication to
+`sb_tc_udplook`. The assignment records whether it owns a mirror entry. If
+delivery falls back to tuple lookup, existing assignments without a mirror
+use TC listener lookup until the tuple is published again. Conversely, a
+mirrored assignment keeps its mirror until replacement or retirement. Cleanup
+uses the record's publication mode even if the active delivery hook has changed.
+The non-preallocated mirror map stays available for fallback.
 
 ### Assignment and return state
 

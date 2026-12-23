@@ -40,6 +40,12 @@ use ordinary redirect. A failed helper probe, object load or pair probe reports
 `redirect_peer_unavailable`, `redirect_peer_load_failed` or
 `redirect_peer_delivery_failed`, respectively. Netkit and raw-IP select
 ordinary redirect directly.
+
+Check `udp_delivery` for the active UDP listener path. With
+`private_sk_lookup`, `sb_tc_udplook` can remain empty during active traffic.
+Use `sb_tc_assign` for assignment occupancy. Entries published before a hook
+change may still be present in the mirror until they retire.
+
 Do not infer the selected path from a kernel version or configured
 priority. Snapshots copy state rather than reprobe or enumerate packet state.
 
