@@ -50,6 +50,15 @@ run_required() {
   fi
 }
 
+# Force veth only inside the dedicated test. Retain the normal netkit
+# expectations for the rest of the suite on newer guests.
+case "$(uname -r)" in
+  5.10.*|5.15.*|6.1.*|6.6.*|6.12.*|6.18.*|7.*)
+    SING_EBPF_TEST_SHARED_REDIRECT=peer run_required .kernel-tests/runtime.test '^TestTCSharedRedirectIntegration$'
+    SING_EBPF_TEST_SHARED_REDIRECT=ordinary run_required .kernel-tests/runtime.test '^TestTCSharedRedirectIntegration$'
+    ;;
+esac
+
 # These guests explicitly enable inet_diag, unlike arbitrary vendor kernels.
 # Exercise real notifications and cookie ownership even on restricted profiles.
 run_required .kernel-tests/core.test '^(TestUDPDestroyReaderIntegration|TestReclaimDestroyedUDPSocketIntegration)$'

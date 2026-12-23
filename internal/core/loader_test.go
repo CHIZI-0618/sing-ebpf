@@ -724,3 +724,47 @@ func TestRedirectPeerOnlyInSharedEthernetVariant(t *testing.T) {
 		}
 	}
 }
+
+func TestTCSharedRedirectSelection(t *testing.T) {
+	original := probeRedirectPeer
+	t.Cleanup(func() { probeRedirectPeer = original })
+	const plain = "classifier/shared_ingress_ethernet_isolated"
+	for _, tc := range []struct {
+		name              string
+		probeErr, loadErr error
+		want              []string
+		reason            string
+		attempts          int
+	}{
+		{"unavailable", unix.EOPNOTSUPP, nil, []string{plain}, "redirect_peer_unavailable", 0},
+		{"rejected", nil, unix.EACCES, []string{sharedPeerSection, plain}, "redirect_peer_load_failed", 1},
+		{"loaded", nil, nil, []string{sharedPeerSection}, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probeRedirectPeer = func() error { return tc.probeErr }
+			programs := []programSelection{{section: plain}, {section: "classifier/isolated_return"}}
+			states := BackendSelections{}
+			var loads []string
+			_, err := loadTCIngressPrograms(programs, states, func(selected []programSelection) ([]*CiliumEBPF.Program, error) {
+				loads = append(loads, selected[0].section)
+				if selected[1] != programs[1] || selected[1].section != "classifier/isolated_return" {
+					t.Fatal("changed return selection")
+				}
+				if selected[0].section == sharedPeerSection {
+					return nil, tc.loadErr
+				}
+				return nil, nil
+			})
+			state := states["shared_redirect"]
+			if err != nil || !slices.Equal(loads, tc.want) || programs[0].section != plain || state.Selected != "" || state.Verified ||
+				state.FallbackReason != tc.reason || len(state.FallbackAttempts) != tc.attempts || peerProgramLoaded(state) != (tc.reason == "") {
+				t.Fatalf("loads=%v state=%+v err=%v", loads, state, err)
+			}
+		})
+	}
+	probeRedirectPeer = func() error { t.Fatal("unexpected probe for local only"); return nil }
+	_, err := loadTCIngressPrograms([]programSelection{{section: "classifier/local_egress_ethernet_isolated"}}, nil, func([]programSelection) ([]*CiliumEBPF.Program, error) { return nil, unix.EINVAL })
+	if !errors.Is(err, unix.EINVAL) {
+		t.Fatalf("lost load error: %v", err)
+	}
+}
