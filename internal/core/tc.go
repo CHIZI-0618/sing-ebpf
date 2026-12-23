@@ -1322,7 +1322,7 @@ func (b *TCBackend) IsolatedReturnProgramFD() int { return b.programFD(tcProgram
 // LoadNetkitDeliveryPrograms borrows the runtime maps and returns caller-owned
 // programs. Native hooks run on transmit: primary delivers to the private peer,
 // peer returns to the host. They share the TC packet logic and action ABI.
-func (b *TCBackend) LoadNetkitDeliveryPrograms() ([]*CiliumEBPF.Program, error) {
+func (b *TCBackend) LoadNetkitDeliveryPrograms(privateIngress, reservedHeadroom bool) ([]*CiliumEBPF.Program, error) {
 	b.access.Lock()
 	defer b.access.Unlock()
 	if err := b.requireUsableLocked(); err != nil {
@@ -1332,9 +1332,17 @@ func (b *TCBackend) LoadNetkitDeliveryPrograms() ([]*CiliumEBPF.Program, error) 
 	if b.selfStorageActive {
 		load = loadTCStorage
 	}
+	deliveryAttach := CiliumEBPF.AttachNetkitPrimary
+	if privateIngress {
+		deliveryAttach = CiliumEBPF.AttachTCXIngress
+	}
+	reply := "classifier/isolated_return"
+	if reservedHeadroom {
+		reply = "classifier/netkit_reserved_return"
+	}
 	return loadObjectPrograms(load, b.runtime.maps, []programSelection{
-		{section: "classifier/isolated_netkit_delivery", kernelProgramName: "sb_nk_deliver", attachType: CiliumEBPF.AttachNetkitPrimary},
-		{section: "classifier/isolated_return", kernelProgramName: "sb_nk_return", attachType: CiliumEBPF.AttachNetkitPeer},
+		{section: "classifier/isolated_netkit_delivery", kernelProgramName: "sb_nk_deliver", attachType: deliveryAttach},
+		{section: reply, kernelProgramName: "sb_nk_return", attachType: CiliumEBPF.AttachNetkitPeer},
 	})
 }
 

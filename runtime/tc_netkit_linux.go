@@ -16,6 +16,14 @@ import (
 // SagerNet/netlink currently has no netkit creation API; reuse its rtnetlink
 // encoder for the small RTM_NEWLINK request and its generic link API thereafter.
 func addTCNetkitPair(hostName, peerName string, peerNamespace int) error {
+	return addTCNetkitPairWithHeadroom(hostName, peerName, peerNamespace, 0)
+}
+
+// IFLA_NETKIT_HEADROOM follows the two scrub attributes in Linux if_link.h.
+// x/sys currently exposes only the original attributes through MODE.
+const netkitHeadroomAttr = 8
+
+func addTCNetkitPairWithHeadroom(hostName, peerName string, peerNamespace int, headroom uint16) error {
 	req := nl.NewNetlinkRequest(unix.RTM_NEWLINK, unix.NLM_F_CREATE|unix.NLM_F_EXCL|unix.NLM_F_ACK)
 	msg := nl.NewIfInfomsg(unix.AF_UNSPEC)
 	req.AddData(msg)
@@ -26,6 +34,9 @@ func addTCNetkitPair(hostName, peerName string, peerNamespace int) error {
 	linkInfo.AddRtAttr(nl.IFLA_INFO_KIND, nl.NonZeroTerminated("netkit"))
 	data := linkInfo.AddRtAttr(nl.IFLA_INFO_DATA, nil)
 	data.AddRtAttr(unix.IFLA_NETKIT_MODE, nl.Uint32Attr(uint32(unix.NETKIT_L2)))
+	if headroom != 0 {
+		data.AddRtAttr(netkitHeadroomAttr, nl.Uint16Attr(headroom))
+	}
 	peer := data.AddRtAttr(unix.IFLA_NETKIT_PEER_INFO|unix.NLA_F_NESTED, nil)
 	nl.NewIfInfomsgChild(peer, unix.AF_UNSPEC)
 	peer.AddRtAttr(unix.IFLA_IFNAME, nl.NonZeroTerminated(peerName))

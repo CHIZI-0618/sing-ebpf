@@ -15,6 +15,9 @@ import (
 )
 
 var (
+	// Integration comparisons opt in per owned pair. Neither experiment
+	// changes the default on unmeasured hosts.
+	netkitExperiment     = func(*tcDeliveryLink) (peer, headroom bool) { return false, false }
 	attachDeliveryNetkit = link.AttachNetkit
 	attachPrivateLookup  = link.AttachNetNs
 )
@@ -25,7 +28,24 @@ func (d *tcDeliveryLink) attachIsolatedHooks(backend *commonEBPF.TCBackend, prio
 	d.hookSelection = commonEBPF.BackendSelection{Requested: "tcx", Probed: "unknown"}
 	if d.redirect.Type() == "netkit" {
 		d.hookSelection.Requested = "netkit"
-		err := d.attachNativeDelivery(backend)
+		peer, reserved := netkitExperiment(d)
+		if peer {
+			if err := d.probeSharedRedirect(backend, priority); err != nil {
+				return err
+			}
+			peer = d.sharedRedirect.Selected == "bpf_redirect_peer"
+		}
+		err := d.attachNativeDelivery(backend, peer, reserved)
+		if err != nil && (peer || reserved) {
+			if closeErr := d.closeDeliveryHooks(); closeErr != nil {
+				return E.Errors(err, closeErr)
+			}
+			if peer {
+				d.sharedRedirect.Reject("bpf_redirect_peer", "attach", "netkit_peer_attach_failed", err)
+				d.sharedRedirect.Verify("bpf_redirect", "fallback")
+			}
+			err = d.attachNativeDelivery(backend, false, false)
+		}
 		if err == nil {
 			d.hookSelection.Verify("netkit", "attach")
 			return nil
@@ -85,7 +105,7 @@ func (d *tcDeliveryLink) attachIsolatedHooks(backend *commonEBPF.TCBackend, prio
 	return err
 }
 
-func (d *tcDeliveryLink) attachNativeDelivery(backend *commonEBPF.TCBackend) error {
+func (d *tcDeliveryLink) attachNativeDelivery(backend *commonEBPF.TCBackend, peer, reserved bool) error {
 	if !rawTCBackend(backend).PrivateLookupReady() {
 		return E.New("native netkit requires registered SOCKMAP listeners")
 	}
@@ -109,11 +129,22 @@ func (d *tcDeliveryLink) attachNativeDelivery(backend *commonEBPF.TCBackend) err
 	if err != nil {
 		return err
 	}
-	programs, err := rawTCBackend(backend).LoadNetkitDeliveryPrograms()
+	programs, err := rawTCBackend(backend).LoadNetkitDeliveryPrograms(peer, reserved)
 	if err == nil {
 		d.netkitPrograms = programs
-		d.deliveryHook, err = attachDeliveryNetkit(link.NetkitOptions{Interface: d.redirect.Attrs().Index,
-			Program: programs[0], Attach: CiliumEBPF.AttachNetkitPrimary})
+		if peer {
+			// Every frame, including ordinary redirects, must pass the same
+			// magic/mark gate exactly once. Move it to private ingress.
+			err = d.namespace.with(func() error {
+				var attachErr error
+				d.deliveryHook, attachErr = link.AttachTCX(link.TCXOptions{Interface: d.delivery.Attrs().Index,
+					Program: programs[0], Attach: CiliumEBPF.AttachTCXIngress})
+				return attachErr
+			})
+		} else {
+			d.deliveryHook, err = attachDeliveryNetkit(link.NetkitOptions{Interface: d.redirect.Attrs().Index,
+				Program: programs[0], Attach: CiliumEBPF.AttachNetkitPrimary})
+		}
 		if err == nil {
 			d.returnHook, err = attachDeliveryNetkit(link.NetkitOptions{Interface: d.redirect.Attrs().Index,
 				Program: programs[1], Attach: CiliumEBPF.AttachNetkitPeer})
@@ -122,6 +153,7 @@ func (d *tcDeliveryLink) attachNativeDelivery(backend *commonEBPF.TCBackend) err
 	if err != nil {
 		return err
 	}
+	d.reservedHeadroom = reserved
 	if d.udpLookupLink != nil {
 		if err = d.udpLookupLink.Close(); err != nil {
 			return err
@@ -197,7 +229,13 @@ func (d *tcDeliveryLink) isolatedHooksHealthy() (bool, error) {
 		if _, err := d.privateLookupLink.Info(); err != nil {
 			return false, err
 		}
-		ok, err := deliveryHookAttached(d.deliveryHook, d.redirect.Attrs().Index, CiliumEBPF.AttachNetkitPrimary, true)
+		var ok bool
+		var err error
+		if d.sharedRedirect.Selected == "bpf_redirect_peer" {
+			ok, err = deliveryHookAttached(d.deliveryHook, d.delivery.Attrs().Index, CiliumEBPF.AttachTCXIngress, false)
+		} else {
+			ok, err = deliveryHookAttached(d.deliveryHook, d.redirect.Attrs().Index, CiliumEBPF.AttachNetkitPrimary, true)
+		}
 		if err != nil || !ok {
 			return false, err
 		}

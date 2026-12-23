@@ -114,6 +114,7 @@ type tcDeliveryLink struct {
 	privateLookup      *CiliumEBPF.Collection
 	privateLookupLink  link.Link
 	privateGeneration  uint32
+	reservedHeadroom   bool
 	udpLookupSelection *commonEBPF.BackendSelection
 	namespace          *TCNamespace
 	returnFilter       *netlink.BpfFilter

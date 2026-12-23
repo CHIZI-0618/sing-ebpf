@@ -352,8 +352,7 @@ int sing_ebpf_netkit_delivery(struct __sk_buff *skb) {
     return TC_ACT_OK;
 }
 
-SEC("classifier/isolated_return")
-int sing_ebpf_tc_isolated_return(struct __sk_buff *skb) {
+INLINE int isolated_return(struct __sk_buff *skb, bool reserve_headroom) {
     const struct sb_tc_control *control = load_control();
     if (control == 0 || control->enabled == 0U) return TC_ACT_SHOT;
     struct sb_tc_assign_key flow;
@@ -429,9 +428,17 @@ int sing_ebpf_tc_isolated_return(struct __sk_buff *skb) {
     skb->mark = 0U;
     // bpf_redirect skips the stack's skb_cow_head(); Broadcom DHD stalls its AC_BE flow ring
     // on veth replies without room for its msgbuf header. Grow then shrink to reserve it.
-    if ((flags & 0xffU) == SB_TC_PATH_SHARED &&
+    if (reserve_headroom && (flags & 0xffU) == SB_TC_PATH_SHARED &&
         skb_adjust_room(skb, SB_TC_SHARED_RETURN_HEADROOM, BPF_ADJ_ROOM_NET, BPF_F_ADJ_ROOM_FIXED_GSO) == 0 &&
         skb_adjust_room(skb, -SB_TC_SHARED_RETURN_HEADROOM, BPF_ADJ_ROOM_NET, BPF_F_ADJ_ROOM_FIXED_GSO) != 0)
         return TC_ACT_SHOT;
     return redirect(ifindex, (flags & 0xffU) == SB_TC_PATH_DELIVERY ? BPF_F_INGRESS : 0U);
 }
+
+SEC("classifier/isolated_return")
+int sing_ebpf_tc_isolated_return(struct __sk_buff *skb) { return isolated_return(skb, true); }
+
+// Only for a netkit pair with verified device headroom in the integration
+// matrix. Keep the driver workaround on the production path.
+SEC("classifier/netkit_reserved_return")
+int sing_ebpf_netkit_reserved_return(struct __sk_buff *skb) { return isolated_return(skb, false); }
