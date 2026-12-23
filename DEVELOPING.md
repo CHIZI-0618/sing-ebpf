@@ -499,7 +499,7 @@ Compare entry counts separately from kernel-specific memory accounting.
 Benchmark without concurrent compilation:
 `go test -bench BenchmarkOOBBatchReceive -benchmem ./common/udpio` in sing-box,
 and as root here:
-`SING_EBPF_INTEGRATION=1 go test -tags with_ebpf,ebpf_integration ./internal/core -run '^$' -bench BenchmarkTCSharedSteadyFlow`.
+`SING_EBPF_INTEGRATION=1 go test -tags with_ebpf,ebpf_integration ./internal/core -run '^$' -bench BenchmarkTCIngress`.
 
 Keep benchmark results with the exact revisions, toolchain, workload and target
 environment in release or measurement reports. One-off WSL microbenchmarks are
