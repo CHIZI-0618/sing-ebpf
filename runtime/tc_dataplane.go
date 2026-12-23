@@ -388,6 +388,13 @@ func (d *tcDataPlane) attachmentDiagnostics() []commonEBPF.AttachmentInfo {
 			ICMPEchoReply: icmpEchoReply,
 			Slot:          attachment.slot,
 		})
+		if attachment.role.shared && d.delivery != nil {
+			redirect := ordinaryRedirect("interface_classification")
+			if attachment.framing == commonEBPF.TCLinkFramingEthernet {
+				redirect = d.delivery.sharedRedirect.Snapshot()
+			}
+			diagnostics[len(diagnostics)-1].Selections["shared_redirect"] = redirect
+		}
 	}
 	slices.SortFunc(diagnostics, func(a, b commonEBPF.AttachmentInfo) int {
 		return strings.Compare(a.InterfaceName, b.InterfaceName)

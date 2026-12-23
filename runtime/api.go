@@ -192,7 +192,16 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 		udpListenerLookupFallback = d.delivery.udpLookupFallback
 		selections["delivery_link"] = d.delivery.deliverySelection.Snapshot()
 		selections["delivery_hook"] = d.delivery.hookSelection.Snapshot()
-		selections["shared_redirect"] = d.delivery.sharedRedirect.Snapshot()
+		for _, attachment := range d.attachments {
+			if !attachment.role.shared {
+				continue
+			}
+			if attachment.framing == core.TCLinkFramingEthernet {
+				selections["shared_redirect"] = d.delivery.sharedRedirect.Snapshot()
+				break
+			}
+			selections["shared_redirect"] = ordinaryRedirect("interface_classification")
+		}
 		if udpListenerLookupMode != "" {
 			selection := selections["udp_sk_lookup"]
 			selection.Verify(udpListenerLookupMode, "attach")

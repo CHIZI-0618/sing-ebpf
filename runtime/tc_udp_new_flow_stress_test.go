@@ -43,6 +43,9 @@ type udpStressFixture struct {
 // client namespace (shared) or the test namespace (local) as the source.
 func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 	var err error
+	if shared {
+		forceTestSharedRedirect(t, os.Getenv("SING_EBPF_TEST_SHARED_REDIRECT"))
+	}
 	enterTestNetworkNamespace(t)
 	host, peer := createTestVethPair(t, "sbiso0", "sbiso1")
 	// Worker goroutines run on other OS threads: enter this namespace there.
@@ -160,9 +163,9 @@ func setupUDPStress(t *testing.T, shared bool) *udpStressFixture {
 	if expected := os.Getenv("SING_EBPF_TEST_DELIVERY_HOOK"); expected != "" && rawTCBackend(backend).PrivateLookupReady() && d.delivery.hookSelection.Selected != expected {
 		t.Fatalf("delivery hook %+v, want %s", d.delivery.hookSelection, expected)
 	}
-	if expected := os.Getenv("SING_EBPF_TEST_SHARED_REDIRECT"); expected == "peer" && d.delivery.sharedRedirect.Selected != "bpf_redirect_peer" {
+	if expected := os.Getenv("SING_EBPF_TEST_SHARED_REDIRECT"); shared && expected == "peer" && d.delivery.sharedRedirect.Selected != "bpf_redirect_peer" {
 		t.Fatalf("shared redirect %+v, want bpf_redirect_peer", d.delivery.sharedRedirect)
-	} else if expected == "ordinary" && d.delivery.sharedRedirect.Selected != "bpf_redirect" {
+	} else if shared && expected == "ordinary" && d.delivery.sharedRedirect.Selected != "bpf_redirect" {
 		t.Fatalf("shared redirect %+v, want bpf_redirect", d.delivery.sharedRedirect)
 	}
 	if err = backend.Enable(); err != nil {

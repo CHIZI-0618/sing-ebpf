@@ -18,6 +18,8 @@ import (
 
 const tcReturnFilterHandle = 0x5349
 
+var createTCNetkitPair = addTCNetkitPair
+
 // The delivery pair can carry a full original packet; the route metric constrains only
 // replies. The private IP stack performs TCP segmentation/UDP fragmentation
 // before the TC return hook, which otherwise bypasses host IP output.
@@ -114,7 +116,7 @@ func (d *tcDataPlane) createIsolatedTCDeliveryCandidate(kind string) (*tcDeliver
 		return nil, os.ErrClosed
 	}
 	if kind == "netkit" {
-		err = addTCNetkitPair(hostName, peerName, int(n.handle))
+		err = createTCNetkitPair(hostName, peerName, int(n.handle))
 	} else {
 		err = netlink.LinkAdd(device)
 	}
@@ -191,19 +193,8 @@ func (d *tcDataPlane) createIsolatedTCDeliveryCandidate(kind string) (*tcDeliver
 	if err != nil {
 		return owner, E.Cause(err, "configure TC namespace")
 	}
-	var peerReady bool
-	owner.sharedRedirect, peerReady = rawTCBackend(d.backend).SharedRedirectCandidate()
-	usePeer := false
-	if peerReady {
-		if probeErr := probeSharedPeer(owner, d.backend); probeErr == nil {
-			owner.sharedRedirect.Verify("bpf_redirect_peer", "runtime_probe")
-			usePeer = true
-		} else {
-			owner.sharedRedirect.Reject("bpf_redirect_peer", "runtime_probe", "redirect_peer_delivery_failed", probeErr)
-			owner.sharedRedirect.Verify("bpf_redirect", "fallback")
-		}
-	} else {
-		owner.sharedRedirect.Verify("bpf_redirect", "fallback")
+	if err = owner.selectSharedRedirect(d.backend, d.priority); err != nil {
+		return owner, err
 	}
 	if err = owner.attachIsolatedHooks(d.backend, d.priority); err != nil {
 		return owner, err
@@ -212,7 +203,7 @@ func (d *tcDataPlane) createIsolatedTCDeliveryCandidate(kind string) (*tcDeliver
 	if !valid {
 		return owner, E.New("invalid TC namespace peer MAC")
 	}
-	if err = rawTCBackend(d.backend).SetDeliveryTarget(uint32(owner.redirect.Attrs().Index), mac, usePeer); err != nil {
+	if err = rawTCBackend(d.backend).SetDeliveryTarget(uint32(owner.redirect.Attrs().Index), mac, owner.sharedRedirect.Selected == "bpf_redirect_peer"); err != nil {
 		return owner, err
 	}
 	owner.deliveryMAC = mac

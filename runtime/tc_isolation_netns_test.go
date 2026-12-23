@@ -236,6 +236,33 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if skLookupReady && d.delivery.udpLookupMode != "sk_lookup" && d.delivery.udpLookupMode != "private_sk_lookup" {
 		t.Logf("UDP SK_LOOKUP attach fell back to %s (%s)", d.delivery.udpLookupMode, d.delivery.udpLookupFallback)
 	}
+	checkRedirect := func() {
+		t.Helper()
+		state, present := d.TCDiagnostics().Selections["shared_redirect"]
+		if present != shared || shared && !state.Verified {
+			t.Fatalf("shared=%v redirect=%+v", shared, state)
+		}
+		if !shared {
+			return
+		}
+		if d.delivery.deliverySelection.Selected == "netkit" && (state.Selected != "bpf_redirect" || len(state.FallbackAttempts) != 0) {
+			t.Fatalf("unexpected netkit redirect: %+v", state)
+		}
+		switch os.Getenv("SING_EBPF_TEST_SHARED_REDIRECT") {
+		case "peer":
+			if state.Selected != "bpf_redirect_peer" {
+				t.Fatalf("expected peer redirect, got %+v", state)
+			}
+		case "ordinary":
+			if state.Selected != "bpf_redirect" || state.FallbackReason != "redirect_peer_delivery_failed" || len(state.FallbackAttempts) != 1 {
+				t.Fatalf("expected probe fallback, got %+v", state)
+			}
+		}
+	}
+	checkRedirect()
+	if shared && os.Getenv("SING_EBPF_TEST_SHARED_REDIRECT") == "peer" {
+		blockTestVethTransmit(t, d.delivery)
+	}
 	selection := d.delivery.deliverySelection.Selected
 	t.Logf("isolated delivery_link=%s", selection)
 	if want := os.Getenv("SING_EBPF_TEST_DELIVERY_LINK"); want != "" && selection != want {
@@ -460,6 +487,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if _, err = backend.LookupAssignment(commonEBPF.ProtocolTCP, netip.MustParseAddrPort(acceptedAgain.RemoteAddr().String()), netip.MustParseAddrPort(endpoint), 0, true); err != nil {
 		t.Fatal(err)
 	}
+	checkRedirect()
 	if healthy, err := d.healthCheck(localInterface, sharedInterfaces, nil); err != nil || !healthy {
 		t.Fatalf("health=%v err=%v", healthy, err)
 	}
@@ -526,6 +554,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		if want := os.Getenv("SING_EBPF_TEST_DELIVERY_LINK"); want != "" && d.delivery.deliverySelection.Selected != want {
 			t.Fatalf("%s changed delivery backend: %+v, want %s", fault, d.delivery.deliverySelection, want)
 		}
+		checkRedirect()
 		if healthy, err := d.healthCheck(localInterface, sharedInterfaces, nil); err != nil || !healthy {
 			t.Fatalf("%s unhealthy after repair: %v", fault, err)
 		}
