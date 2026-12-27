@@ -155,6 +155,11 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 	redirectIPv6 := config.RedirectIPv6
 	mapCapacity := config.MapCapacity
 	policy := config.Policy
+	for _, entry := range policy.localBypassPortEntries {
+		if entry.action == portActionDropSelected {
+			return nil, E.New("selected port drop requires a TC local data plane")
+		}
+	}
 	var err error
 	if err := validateCgroupMapCapacity(mapCapacity); err != nil {
 		return nil, err

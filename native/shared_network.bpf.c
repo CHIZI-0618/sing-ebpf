@@ -14,6 +14,7 @@
 #define SB_SHARED_POLICY_CACHE_BYPASS 2U
 #define SB_SHARED_POLICY_CONTINUE 3U
 #define SB_SHARED_POLICY_RESPECT_SOURCE 4U
+#define SB_SHARED_POLICY_DROP_SELECTED 5U
 
 // TCX only continues with later TCX programs and the legacy clsact chain for
 // TC_ACT_UNSPEC. TC_ACT_PIPE stops the TCX program array before being mapped
@@ -223,6 +224,7 @@ NOINLINE int ingress_ipv4(
                 }
                 return shared_ingress_pass();
             }
+            if (port_policy == SB_SHARED_POLICY_DROP_SELECTED) return TC_ACT_SHOT;
         }
     }
 
@@ -440,6 +442,7 @@ NOINLINE int ingress_ipv6(
                 }
                 return shared_ingress_pass();
             }
+            if (port_policy == SB_SHARED_POLICY_DROP_SELECTED) return TC_ACT_SHOT;
         }
     }
 

@@ -42,6 +42,10 @@ Within the eligible traffic:
 3. UID or shared source decisions apply.
 4. Port actions with `AfterSelectors` apply.
 5. Destination pass prefixes apply.
+6. A TC port with `DropIfSelected` drops the remaining selected traffic
+   before assignment or rewrite. It uses the existing protocol/port map.
+   Local cgroup preparation rejects this option because a socket error
+   would have different semantics from silent packet loss.
 
 Matching UID pass ranges subtract from intercept ranges. Shared source CIDR and
 MAC intercept matches are alternatives: a match in either dimension selects

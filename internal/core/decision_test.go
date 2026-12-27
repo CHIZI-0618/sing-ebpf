@@ -163,3 +163,26 @@ func TestCompileActionPolicyIndependentPrefixSets(t *testing.T) {
 		t.Fatal("local prefixes leaked into shared")
 	}
 }
+
+func TestSelectedPortDrop(t *testing.T) {
+	port := PortDecision{Protocol: ProtocolUDP, Port: 443, Action: DecisionIntercept, DropIfSelected: true}
+	compile := func(p PortDecision) (CompiledPolicy, error) {
+		return CompileActionPolicy(ActionPolicy{Local: ActionScope{Default: DecisionIntercept, DestinationPort: []PortDecision{p}}})
+	}
+	policy, err := compile(port)
+	if err != nil || len(policy.localBypassPortEntries) != 1 || policy.localBypassPortEntries[0].action != 3 {
+		t.Fatalf("unexpected port encoding %v: %v", policy.localBypassPortEntries, err)
+	}
+	if _, err = PrepareCgroup(CgroupConfig{Policy: policy}); err == nil || err.Error() != "selected port drop requires a TC local data plane" {
+		t.Fatalf("cgroup should reject packet drop before opening resources: %v", err)
+	}
+	port.AfterSelectors = true
+	if _, err = compile(port); err == nil {
+		t.Fatal("accepted conflicting stages")
+	}
+	port.AfterSelectors = false
+	port.Action = DecisionPass
+	if _, err = compile(port); err == nil {
+		t.Fatal("accepted pass with drop")
+	}
+}

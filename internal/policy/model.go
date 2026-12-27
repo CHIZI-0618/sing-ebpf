@@ -39,6 +39,11 @@ type PortDecision struct {
 	// AfterSelectors applies this action after UID/source selection. Mandatory
 	// destination interception retains precedence in either case.
 	AfterSelectors bool
+	// DropIfSelected discards an otherwise selected TC packet before delivery.
+	// Requires DecisionIntercept without AfterSelectors. Source exclusions,
+	// host addresses and destination pass prefixes still pass, and mandatory
+	// destination interception still wins. Unsupported on local cgroup hooks.
+	DropIfSelected bool
 }
 
 // UIDDecision is a UID range match with an already compiled final action.

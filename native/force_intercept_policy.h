@@ -35,6 +35,7 @@ struct sb_force6_key { __u32 prefixlen; __u8 address[16]; };
 
 #define SB_PORT_PASS 1U
 #define SB_PORT_INTERCEPT 2U
+#define SB_PORT_DROP_SELECTED 3U
 #define SB_PORT_AFTER_SELECTORS 4U
 
 #endif

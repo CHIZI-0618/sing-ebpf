@@ -532,29 +532,31 @@ INLINE bool shared_source_selected(const struct sb_tc_control *control,
     return source_address_included(control, flow) || source_mac_included(control, source_mac);
 }
 
-INLINE bool local_selected(struct __sk_buff *skb, const struct sb_tc_control *control,
+INLINE __u8 local_decision(struct __sk_buff *skb, const struct sb_tc_control *control,
     const struct sb_tc_assign_key *key, __u32 socket_metadata_value) {
-    if (force_intercept_destination(control, key, false)) return true;
+    if (force_intercept_destination(control, key, false)) return SB_PORT_INTERCEPT;
     __u8 action = port_action(control, key, false);
-    if ((action & ~SB_PORT_AFTER_SELECTORS) == SB_PORT_PASS) return false;
-    if (action == SB_PORT_INTERCEPT) return true;
-    if ((socket_metadata_value & SB_EBPF_SOCKET_METADATA_POLICY_BYPASS) != 0U) return false;
-    if ((socket_metadata_value & SB_EBPF_SOCKET_METADATA_POLICY_INTERCEPT) == 0U && uid_bypassed(skb, control)) return false;
-    if ((action & ~SB_PORT_AFTER_SELECTORS) == SB_PORT_INTERCEPT) return true;
-    if (host_destination(control, key)) return false;
-    return !bypass_destination(control, key, false);
+    if ((action & ~SB_PORT_AFTER_SELECTORS) == SB_PORT_PASS) return SB_PORT_PASS;
+    if (action == SB_PORT_INTERCEPT) return SB_PORT_INTERCEPT;
+    if ((socket_metadata_value & SB_EBPF_SOCKET_METADATA_POLICY_BYPASS) != 0U) return SB_PORT_PASS;
+    if ((socket_metadata_value & SB_EBPF_SOCKET_METADATA_POLICY_INTERCEPT) == 0U && uid_bypassed(skb, control)) return SB_PORT_PASS;
+    if ((action & ~SB_PORT_AFTER_SELECTORS) == SB_PORT_INTERCEPT) return SB_PORT_INTERCEPT;
+    if (host_destination(control, key)) return SB_PORT_PASS;
+    if (bypass_destination(control, key, false)) return SB_PORT_PASS;
+    return action == SB_PORT_DROP_SELECTED ? SB_PORT_DROP_SELECTED : SB_PORT_INTERCEPT;
 }
 
-INLINE bool shared_selected(const struct sb_tc_control *control,
+INLINE __u8 shared_decision(const struct sb_tc_control *control,
     const struct sb_tc_assign_key *key, const __u8 source_mac[6]) {
-    if (force_intercept_destination(control, key, true)) return true;
+    if (force_intercept_destination(control, key, true)) return SB_PORT_INTERCEPT;
     __u8 action = port_action(control, key, true);
-    if ((action & ~SB_PORT_AFTER_SELECTORS) == SB_PORT_PASS) return false;
-    if (action == SB_PORT_INTERCEPT) return true;
-    if (!shared_source_selected(control, key, source_mac)) return false;
-    if ((action & ~SB_PORT_AFTER_SELECTORS) == SB_PORT_INTERCEPT) return true;
-    if (host_destination(control, key)) return false;
-    return !bypass_destination(control, key, true);
+    if ((action & ~SB_PORT_AFTER_SELECTORS) == SB_PORT_PASS) return SB_PORT_PASS;
+    if (action == SB_PORT_INTERCEPT) return SB_PORT_INTERCEPT;
+    if (!shared_source_selected(control, key, source_mac)) return SB_PORT_PASS;
+    if ((action & ~SB_PORT_AFTER_SELECTORS) == SB_PORT_INTERCEPT) return SB_PORT_INTERCEPT;
+    if (host_destination(control, key)) return SB_PORT_PASS;
+    if (bypass_destination(control, key, true)) return SB_PORT_PASS;
+    return action == SB_PORT_DROP_SELECTED ? SB_PORT_DROP_SELECTED : SB_PORT_INTERCEPT;
 }
 
 INLINE bool parse_ethernet(void *data, void *data_end, __u16 *protocol, __u32 *l3_offset, __u8 source_mac[6]) {
@@ -962,7 +964,9 @@ INLINE int local_egress_mark(struct __sk_buff *skb, bool ethernet, bool track_pr
     __u32 socket_metadata_value = socket_metadata(socket_cookie);
     if ((socket_metadata_value & SB_EBPF_SOCKET_METADATA_SELF_BYPASS) != 0U) return TC_ACT_UNSPEC;
     if (parsed != SB_TC_PARSE_FLOW) return parse_pass(parsed, SB_TC_STAT_LOCAL_FRAGMENT_PASS);
-    if (!local_selected(skb, control, &key, socket_metadata_value)) return TC_ACT_UNSPEC;
+    __u8 decision = local_decision(skb, control, &key, socket_metadata_value);
+    if (decision == SB_PORT_PASS) return TC_ACT_UNSPEC;
+    if (decision == SB_PORT_DROP_SELECTED) return TC_ACT_SHOT;
     // UDP socket identity is independent from optional process ownership.
     // Source ports can be reused while a userspace NAT session is still live;
     // preserving the cookie prevents a new socket from inheriting that stale
@@ -995,7 +999,9 @@ INLINE int shared_isolated(struct __sk_buff *skb, bool ethernet, bool peer, bool
     if (parsed != SB_TC_PARSE_FLOW) return parse_pass(parsed, SB_TC_STAT_SHARED_FRAGMENT_PASS);
     if (!ethernet && (control->flags & (SB_TC_FLAG_INCLUDE_SOURCE_MAC | SB_TC_FLAG_EXCLUDE_SOURCE_MAC)) != 0U)
         return TC_ACT_UNSPEC;
-    if (!shared_selected(control, &key, source_mac)) return TC_ACT_UNSPEC;
+    __u8 decision = shared_decision(control, &key, source_mac);
+    if (decision == SB_PORT_PASS) return TC_ACT_UNSPEC;
+    if (decision == SB_PORT_DROP_SELECTED) return TC_ACT_SHOT;
     int action = prepare_isolated(skb, control, &key, 0U,
         SB_TC_PATH_SHARED | (ethernet ? SB_TC_RETURN_ETHERNET : 0U) | assignment_record(&key, flags));
     if (action != TC_ACT_REDIRECT) return action;

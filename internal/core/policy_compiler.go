@@ -38,6 +38,7 @@ type compiledPortDecision struct {
 const (
 	portActionPass           uint8 = 1
 	portActionIntercept      uint8 = 2
+	portActionDropSelected   uint8 = 3
 	portActionAfterSelectors uint8 = 4
 )
 
@@ -142,7 +143,12 @@ func compileActionScope(scope ActionScope, name string) (compiledActionScope, er
 		}
 		key := tcPortKey{Protocol: rule.Protocol, Port: rule.Port}
 		action := uint8(rule.Action) + 1
-		if rule.AfterSelectors {
+		if rule.DropIfSelected {
+			if rule.Action != DecisionIntercept || rule.AfterSelectors {
+				return result, E.New("invalid ", name, " selected port drop")
+			}
+			action = portActionDropSelected
+		} else if rule.AfterSelectors {
 			action |= portActionAfterSelectors
 		}
 		if previous, exists := ports[key]; exists && previous != action {

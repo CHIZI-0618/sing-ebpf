@@ -102,6 +102,7 @@ INLINE __u8 shared_port_policy(__u8 protocol, __u16 destination_port) {
     if ((action & ~SB_PORT_AFTER_SELECTORS) == SB_PORT_PASS) return SB_SHARED_POLICY_BYPASS;
     if (action == SB_PORT_INTERCEPT) return SB_SHARED_POLICY_PROXY;
     if (action == (SB_PORT_INTERCEPT | SB_PORT_AFTER_SELECTORS)) return SB_SHARED_POLICY_RESPECT_SOURCE;
+    if (action == SB_PORT_DROP_SELECTED) return SB_SHARED_POLICY_DROP_SELECTED;
     return SB_SHARED_POLICY_CONTINUE;
 }
 
