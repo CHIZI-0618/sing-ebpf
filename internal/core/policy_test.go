@@ -224,6 +224,44 @@ func TestDestinationCIDRPolicyDelta(t *testing.T) {
 	}
 }
 
+func TestCompileActionPolicyCanonicalizesSourceMAC(t *testing.T) {
+	macA := MACAddress{0x02, 0x00, 0x00, 0x00, 0x00, 0x01}
+	macB := MACAddress{0x02, 0x00, 0x00, 0x00, 0x00, 0x02}
+	macC := MACAddress{0x02, 0x00, 0x00, 0x00, 0x00, 0x03}
+
+	decisions := []MACDecision{
+		{Address: macC, Action: DecisionIntercept},
+		{Address: macA, Action: DecisionIntercept},
+		{Address: macC, Action: DecisionIntercept},
+		{Address: macB, Action: DecisionPass},
+		{Address: macA, Action: DecisionPass},
+		{Address: macB, Action: DecisionPass},
+	}
+	for range maxSharedSourceMACPolicyEntries {
+		decisions = append(decisions, MACDecision{Address: macB, Action: DecisionPass})
+	}
+
+	compiled, err := CompileActionPolicy(ActionPolicy{
+		Local: ActionScope{Default: DecisionIntercept},
+		Shared: ActionScope{
+			Default:   DecisionIntercept,
+			SourceMAC: decisions,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompileActionPolicy failed: %v", err)
+	}
+
+	wantInclude := []MACAddress{macA, macC}
+	if !slices.Equal(compiled.includeSourceMAC, wantInclude) {
+		t.Fatalf("includeSourceMAC = %v, want %v", compiled.includeSourceMAC, wantInclude)
+	}
+	wantExclude := []MACAddress{macA, macB}
+	if !slices.Equal(compiled.excludeSourceMAC, wantExclude) {
+		t.Fatalf("excludeSourceMAC = %v, want %v", compiled.excludeSourceMAC, wantExclude)
+	}
+}
+
 func equalPrefixes(left []netip.Prefix, right []netip.Prefix) bool {
 	return slices.Equal(left, right)
 }

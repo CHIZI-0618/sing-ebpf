@@ -3,6 +3,7 @@
 package core
 
 import (
+	"bytes"
 	"net/netip"
 	"slices"
 
@@ -136,6 +137,8 @@ func compileActionScope(scope ActionScope, name string) (compiledActionScope, er
 			result.includeSourceMAC = append(result.includeSourceMAC, rule.Address)
 		}
 	}
+	result.includeSourceMAC = canonicalizeMACAddresses(result.includeSourceMAC)
+	result.excludeSourceMAC = canonicalizeMACAddresses(result.excludeSourceMAC)
 	ports := make(map[tcPortKey]uint8)
 	for _, rule := range scope.DestinationPort {
 		if rule.Port == 0 || !rule.Action.Valid() || (rule.Protocol != ProtocolTCP && rule.Protocol != ProtocolUDP) {
@@ -166,4 +169,14 @@ func compileActionScope(scope ActionScope, name string) (compiledActionScope, er
 		return int(a.key.Port) - int(b.key.Port)
 	})
 	return result, nil
+}
+
+func canonicalizeMACAddresses(addresses []MACAddress) []MACAddress {
+	if len(addresses) <= 1 {
+		return addresses
+	}
+	slices.SortFunc(addresses, func(a, b MACAddress) int {
+		return bytes.Compare(a[:], b[:])
+	})
+	return slices.Compact(addresses)
 }
