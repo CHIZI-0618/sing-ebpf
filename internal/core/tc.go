@@ -447,6 +447,10 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 			config.EnableUDP && config.EnableIPv4,
 			config.EnableUDP && (config.EnableLocalIPv6 || config.EnableSharedIPv6),
 		},
+		bypassIPv4:       slices.Clone(policy.localInitialBypass.ipv4),
+		bypassIPv6:       slices.Clone(policy.localInitialBypass.ipv6),
+		sharedBypassIPv4: slices.Clone(policy.sharedInitialBypass.ipv4),
+		sharedBypassIPv6: slices.Clone(policy.sharedInitialBypass.ipv6),
 	}
 	// From here, backend owns maps and loadedPrograms: giving up on either of the
 	// steps below has to close it rather than just returning the step's error, or
