@@ -167,3 +167,126 @@ func TestSelectedPortDropIntegration(t *testing.T) {
 		run(t, rewrite.runtime.programs[sharedNetworkProgramIngress], false, true)
 	})
 }
+
+func TestTCInitialDestinationBypassWithdrawalIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "verify TC withdraws initial destination bypass CIDRs on runtime update")
+	requireTCSocketAssignment(t)
+
+	initialV4A := netip.MustParsePrefix("198.51.100.0/24")
+	initialV4B := netip.MustParsePrefix("198.51.101.0/24")
+	addedV4 := netip.MustParsePrefix("203.0.113.0/24")
+	initialV6A := netip.MustParsePrefix("2001:db8:1::/48")
+	initialV6B := netip.MustParsePrefix("2001:db8:2::/48")
+	addedV6 := netip.MustParsePrefix("2001:db8:3::/48")
+
+	initialDecisions := []CIDRDecision{
+		{Prefix: initialV4A, Action: DecisionPass},
+		{Prefix: initialV4B, Action: DecisionPass},
+		{Prefix: initialV6A, Action: DecisionPass},
+		{Prefix: initialV6B, Action: DecisionPass},
+	}
+	policy, err := CompileActionPolicy(ActionPolicy{
+		Local: ActionScope{
+			Default:         DecisionIntercept,
+			DestinationCIDR: initialDecisions,
+		},
+		Shared: ActionScope{
+			Default:         DecisionIntercept,
+			DestinationCIDR: initialDecisions,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tc, err := PrepareTC(TCConfig{
+		DeliveryInterface: 1,
+		ListenerPort:      65531,
+		EnableLocal:       true,
+		EnableShared:      true,
+		EnableIPv4:        true,
+		EnableLocalIPv6:   true,
+		EnableSharedIPv6:  true,
+		EnableTCP:         true,
+		Policy:            policy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tc.Close() })
+	if err = tc.Enable(); err != nil {
+		t.Fatal(err)
+	}
+
+	nextPort := uint16(41000)
+	checkDecision := func(t *testing.T, program *CiliumEBPF.Program, destination string, wantIntercept bool) {
+		t.Helper()
+		nextPort++
+		dst := netip.MustParseAddr(destination)
+		var packet []byte
+		if dst.Is4() {
+			packet = testIPv4TCPPacket(netip.MustParseAddr("192.0.2.10"), dst, nextPort, 443)
+		} else {
+			packet = testIPv6TCPPacket(netip.MustParseAddr("2001:db8:ffff::10"), dst, nextPort, 443, nil)
+		}
+		action, output := runTCProgram(t, program, packet)
+		if wantIntercept {
+			if action != testTCActRedirect {
+				t.Fatalf("destination %s: action = %d, want redirect (%d)", destination, action, testTCActRedirect)
+			}
+			return
+		}
+		if action != testTCActUnspec || !bytes.Equal(packet, output) {
+			t.Fatalf("destination %s: action = %d, want pass (%d)", destination, action, testTCActUnspec)
+		}
+	}
+
+	scopes := []struct {
+		name    string
+		program *CiliumEBPF.Program
+		update  func([]CIDRDecision) (bool, error)
+	}{
+		{"local", tc.runtime.programs[tcProgramLocalEgressEthernet], tc.UpdateLocalDestinationDecisions},
+		{"shared", tc.runtime.programs[tcProgramSharedIngressEthernet], tc.UpdateSharedDestinationDecisions},
+	}
+
+	for _, scope := range scopes {
+		t.Run(scope.name, func(t *testing.T) {
+			// Startup bypass prefixes pass before any runtime update.
+			checkDecision(t, scope.program, "198.51.100.1", false)
+			checkDecision(t, scope.program, "198.51.101.1", false)
+			checkDecision(t, scope.program, "2001:db8:1::1", false)
+			checkDecision(t, scope.program, "2001:db8:2::1", false)
+
+			// Partial withdrawal must delete removed startup prefixes from the kernel LPM maps.
+			if _, err := scope.update([]CIDRDecision{
+				{Prefix: initialV4B, Action: DecisionPass},
+				{Prefix: initialV6B, Action: DecisionPass},
+			}); err != nil {
+				t.Fatalf("partial withdrawal update failed: %v", err)
+			}
+			checkDecision(t, scope.program, "198.51.100.1", true)
+			checkDecision(t, scope.program, "198.51.101.1", false)
+			checkDecision(t, scope.program, "2001:db8:1::1", true)
+			checkDecision(t, scope.program, "2001:db8:2::1", false)
+
+			// Full withdrawal followed by adding an unrelated prefix must not resurrect
+			// any startup bypass prefixes when the bypass control flags turn back on.
+			if _, err := scope.update(nil); err != nil {
+				t.Fatalf("clear update failed: %v", err)
+			}
+			if _, err := scope.update([]CIDRDecision{
+				{Prefix: addedV4, Action: DecisionPass},
+				{Prefix: addedV6, Action: DecisionPass},
+			}); err != nil {
+				t.Fatalf("replacement update failed: %v", err)
+			}
+			checkDecision(t, scope.program, "198.51.100.1", true)
+			checkDecision(t, scope.program, "198.51.101.1", true)
+			checkDecision(t, scope.program, "203.0.113.1", false)
+			checkDecision(t, scope.program, "2001:db8:1::1", true)
+			checkDecision(t, scope.program, "2001:db8:2::1", true)
+			checkDecision(t, scope.program, "2001:db8:3::1", false)
+		})
+	}
+}
