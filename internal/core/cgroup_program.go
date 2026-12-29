@@ -286,9 +286,18 @@ func (b *CgroupBackend) cgroupProgramSection(slot int) string {
 }
 
 func (b *CgroupBackend) updateCgroupControl(listenerPort uint16) error {
+	enableTCP := b.runtime.enable_tcp
+	enableUDP := b.runtime.enable_udp
+	if b.health.rebuildRequired != nil {
+		// Once invalidated, disable new connect/sendmsg interception while
+		// preserving IPv4/IPv6 flags and listenerPort so recvmsg, getpeername,
+		// and sock_release can still finish cleaning up existing sockets.
+		enableTCP = false
+		enableUDP = false
+	}
 	flags := policyVector{
-		EnableTCP:          b.runtime.enable_tcp,
-		EnableUDP:          b.runtime.enable_udp,
+		EnableTCP:          enableTCP,
+		EnableUDP:          enableUDP,
 		EnableIPv4:         b.redirectIPv4.IsValid(),
 		EnableLocalIPv6:    b.enableIPv6,
 		UIDPolicy:          b.runtime.uid_policy,

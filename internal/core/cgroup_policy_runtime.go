@@ -24,6 +24,22 @@ func validateCgroupMapCapacity(capacity CgroupMapCapacity) error {
 	return nil
 }
 
+// invalidateLocked marks the backend unusable after a policy update failed and
+// its rollback failed too. New connect/sendmsg interception is switched off in
+// the kernel control map while preserving address-family flags and listenerPort
+// so recvmsg, getpeername, and sock_release can still finish cleaning up
+// existing sockets. Mirrors TCBackend.invalidateLocked.
+func (b *CgroupBackend) invalidateLocked(operation string, cause error) error {
+	rebuildRequired := b.health.invalidate("cgroup", operation)
+	var disableErr error
+	if b.runtime != nil {
+		if err := b.updateCgroupControl(b.listenerPort); err != nil {
+			disableErr = E.Cause(err, "disable unusable cgroup backend")
+		}
+	}
+	return E.Errors(cause, disableErr, rebuildRequired)
+}
+
 func (b *CgroupBackend) updateDestinationCIDRPolicy(policy dualStackCIDRPrefixes) (bool, error) {
 	if b == nil {
 		return false, errBackendClosed
@@ -49,7 +65,7 @@ func (b *CgroupBackend) updateDestinationCIDRPolicy(policy dualStackCIDRPrefixes
 	)
 	if err != nil {
 		if policyRollbackFailed(err) {
-			return false, E.Errors(err, b.health.invalidate("cgroup", "bypass CIDR policy"))
+			return false, b.invalidateLocked("bypass CIDR policy", err)
 		}
 		return false, err
 	}
@@ -78,7 +94,7 @@ func (b *CgroupBackend) updateDestinationCIDRPolicy(policy dualStackCIDRPrefixes
 			"eBPF cgroup ", "bypass CIDR",
 		)
 		if restoreErr != nil {
-			return false, E.Errors(err, restoreErr, b.health.invalidate("cgroup", "bypass CIDR policy"))
+			return false, b.invalidateLocked("bypass CIDR policy", policyUpdateError(err, restoreErr))
 		}
 		b.bypassIPv4CIDR, b.bypassIPv6CIDR = previousIPv4, previousIPv6
 		b.runtime.bypass_ipv4_policy, b.runtime.bypass_ipv6_policy = previousIPv4Flag, previousIPv6Flag
@@ -139,7 +155,7 @@ func (b *CgroupBackend) UpdateHostAddresses(addresses []netip.Addr) error {
 	)
 	if err != nil {
 		if policyRollbackFailed(err) {
-			return E.Errors(err, b.health.invalidate("cgroup", "host address policy"))
+			return b.invalidateLocked("host address policy", err)
 		}
 		return err
 	}
@@ -157,7 +173,7 @@ func (b *CgroupBackend) UpdateHostAddresses(addresses []netip.Addr) error {
 			b.hostIPv4 = slices.Clone(previous.ipv4)
 			b.hostIPv6 = slices.Clone(previous.ipv6)
 			if rollbackErr != nil {
-				return E.Errors(err, rollbackErr, b.health.invalidate("cgroup", "host address control"))
+				return b.invalidateLocked("host address control", policyUpdateError(err, rollbackErr))
 			}
 			return E.Cause(err, "update cgroup host address control")
 		}

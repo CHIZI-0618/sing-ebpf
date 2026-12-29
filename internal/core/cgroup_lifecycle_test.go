@@ -4,10 +4,14 @@ package core
 
 import (
 	"errors"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
+
+	E "github.com/sagernet/sing/common/exceptions"
 
 	CiliumEBPF "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
@@ -347,5 +351,120 @@ func TestCgroupBackendRequiresRebuild(t *testing.T) {
 	var absent *CgroupBackend
 	if absent.RequiresRebuild() {
 		t.Fatal("a nil backend reports that it requires a rebuild")
+	}
+}
+
+// TestCgroupInvalidateLockedContract mirrors
+// TestTCPolicyRollbackClassificationAndHealthContract for CgroupBackend:
+// invalidation must preserve the original update and rollback errors, surface
+// a failed control-map disable instead of swallowing it, and mark the backend
+// unusable until rebuilt.
+func TestCgroupInvalidateLockedContract(t *testing.T) {
+	updateErr := E.New("update failed")
+	rollbackErr := E.New("rollback failed")
+	wrapped := policyUpdateError(updateErr, rollbackErr)
+
+	backend := &CgroupBackend{
+		runtime: &cgroupRuntime{
+			enable_tcp:     true,
+			enable_udp:     true,
+			control_map_fd: -1,
+		},
+		redirectIPv4: netip.MustParsePrefix("198.18.0.0/16"),
+		listenerPort: 18443,
+	}
+	if err := backend.health.requireUsable(backend.runtime != nil); err != nil {
+		t.Fatalf("a fresh backend should be usable: %v", err)
+	}
+
+	invalidateErr := backend.invalidateLocked("bypass CIDR policy", wrapped)
+	if !errors.Is(invalidateErr, updateErr) {
+		t.Fatalf("the original update error must survive invalidation: %v", invalidateErr)
+	}
+	if !errors.Is(invalidateErr, rollbackErr) {
+		t.Fatalf("the rollback error must survive invalidation: %v", invalidateErr)
+	}
+	if !strings.Contains(invalidateErr.Error(), "disable unusable cgroup backend") {
+		t.Fatalf("the failed control map disable must stay in the error chain: %v", invalidateErr)
+	}
+	if backend.health.rebuildRequired == nil || !errors.Is(invalidateErr, backend.health.rebuildRequired) {
+		t.Fatalf("the rebuild-required marker must be returned to the caller: %v", invalidateErr)
+	}
+	if !backend.RequiresRebuild() {
+		t.Fatal("an invalidated backend must report that it requires a rebuild")
+	}
+	if backend.health.requireUsable(backend.runtime != nil) == nil {
+		t.Fatal("an invalidated backend must refuse further use")
+	}
+}
+
+// TestCgroupInvalidateLockedDisablesControlMap writes against a real kernel
+// BPF array map to verify that invalidateLocked clears TCP/UDP interception
+// flags while keeping IPv4/IPv6 flags and listenerPort intact for existing
+// sockets' recvmsg, getpeername, and sock_release paths.
+func TestCgroupInvalidateLockedDisablesControlMap(t *testing.T) {
+	controlMap, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{
+		Type:       CiliumEBPF.Array,
+		KeySize:    4,
+		ValueSize:  uint32(unsafe.Sizeof(cgroupControl{})),
+		MaxEntries: 1,
+	})
+	if err != nil {
+		t.Skipf("cannot create cgroup control map: %v", err)
+	}
+	t.Cleanup(func() { _ = controlMap.Close() })
+
+	backend := &CgroupBackend{
+		runtime: &cgroupRuntime{
+			enable_tcp:     true,
+			enable_udp:     true,
+			control_map_fd: controlMap.FD(),
+		},
+		redirectIPv4: netip.MustParsePrefix("198.18.0.0/16"),
+		redirectIPv6: netip.MustParsePrefix("fd53:696e:672d:626f::/64"),
+		enableIPv6:   true,
+		listenerPort: 18443,
+	}
+	if err := backend.updateCgroupControl(backend.listenerPort); err != nil {
+		t.Fatalf("initialize cgroup control map: %v", err)
+	}
+
+	var initial cgroupControl
+	if err := controlMap.Lookup(uint32(0), &initial); err != nil {
+		t.Fatalf("lookup initial cgroup control: %v", err)
+	}
+	wantInitial := uint32(cgroupFlagTCP | cgroupFlagUDP | cgroupFlagIPv4 | cgroupFlagIPv6)
+	if initial.Flags&wantInitial != wantInitial {
+		t.Fatalf("initial control flags = %#x, want bits %#x set", initial.Flags, wantInitial)
+	}
+
+	cause := policyUpdateError(E.New("update failed"), E.New("rollback failed"))
+	invalidateErr := backend.invalidateLocked("bypass CIDR policy", cause)
+	if invalidateErr == nil || !errors.Is(invalidateErr, backend.health.rebuildRequired) {
+		t.Fatalf("unexpected invalidation error: %v", invalidateErr)
+	}
+	if strings.Contains(invalidateErr.Error(), "disable unusable cgroup backend") {
+		t.Fatalf("control map disable unexpectedly failed: %v", invalidateErr)
+	}
+
+	var disabled cgroupControl
+	if err := controlMap.Lookup(uint32(0), &disabled); err != nil {
+		t.Fatalf("lookup invalidated cgroup control: %v", err)
+	}
+	if disabled.Flags&(cgroupFlagTCP|cgroupFlagUDP) != 0 {
+		t.Fatalf("invalidated control flags = %#x, want TCP/UDP interception disabled", disabled.Flags)
+	}
+	wantPreserved := uint32(cgroupFlagIPv4 | cgroupFlagIPv6)
+	if disabled.Flags&wantPreserved != wantPreserved {
+		t.Fatalf("invalidated control flags = %#x, want IPv4/IPv6 flags %#x preserved", disabled.Flags, wantPreserved)
+	}
+	if disabled.ListenerPort != backend.listenerPort {
+		t.Fatalf("invalidated ListenerPort = %d, want %d", disabled.ListenerPort, backend.listenerPort)
+	}
+	if _, err := backend.UpdateDestinationDecisions(nil); !errors.Is(err, backend.health.rebuildRequired) {
+		t.Fatalf("UpdateDestinationDecisions after invalidation = %v, want rebuildRequired", err)
+	}
+	if err := backend.UpdateHostAddresses(nil); !errors.Is(err, backend.health.rebuildRequired) {
+		t.Fatalf("UpdateHostAddresses after invalidation = %v, want rebuildRequired", err)
 	}
 }
