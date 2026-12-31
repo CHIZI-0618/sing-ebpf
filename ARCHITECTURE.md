@@ -180,7 +180,10 @@ that must be visible before connect. The consumer retains failed-dial rollback,
 lazy/TFO and parallel-dial semantics. `BindSocketConn` and
 `BindSocketPacketConn` capture cleanup while the FD is live and unregister
 before close. They preserve sing's I/O unwrapping and half-close support.
-Borrowed wrappers never close the shared registry.
+For bound datagram sockets, `RegisterPacketConnCleanup` captures the token
+returned by registration. Pass its callback to `WrapPacketConnCleanup` on the
+final transport or call it before closing a raw listener. Both owners can
+share the same callback. Borrowed wrappers never close the shared registry.
 
 `runtime.TCRuntime.TCDiagnostics` is the boundary for effective TC runtime
 state: attachment mechanism, listener lookup mode, delivery/routing values,

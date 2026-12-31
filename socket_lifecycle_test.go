@@ -178,3 +178,68 @@ func TestRegisteredPacketConnKeepsBatchedIO(t *testing.T) {
 		t.Fatal("closing the registered socket did not unregister it")
 	}
 }
+
+type tokenRegistry struct{ lifecycleTestRegistry }
+
+func (*tokenRegistry) SocketCookie(syscall.RawConn) (uint64, error) {
+	panic("registration already returned the cookie")
+}
+
+func TestPacketCleanupUsesRegistrationToken(t *testing.T) {
+	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	r := new(tokenRegistry)
+	if cleanup, err := RegisterPacketConnCleanup(r, socket); err != nil || cleanup != nil || WrapPacketConnCleanup(socket, cleanup) != socket {
+		t.Fatal("kernel-owned socket changed")
+	}
+	r.cleanup = true
+	cleanup, err := RegisterPacketConnCleanup(r, socket)
+	if err != nil || cleanup == nil {
+		t.Fatalf("missing cleanup: %v", err)
+	}
+	owner := WrapPacketConnCleanup(socket, cleanup)
+	if _, ok := owner.(syscall.Conn); !ok {
+		t.Fatal("lost raw I/O")
+	}
+	if _, ok := bufio.CreatePacketBatchReadWaiter(bufio.NewPacketConn(owner)); !ok {
+		t.Fatal("lost batch reads")
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(cleanup)
+	}
+	wg.Wait()
+	if err := owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Close(); err != nil || r.closed != 1 {
+		t.Fatalf("cleanup count=%d err=%v", r.closed, err)
+	}
+}
+
+func TestWrappedPacketOwnerHidesRawSocket(t *testing.T) {
+	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	hidden := struct{ net.PacketConn }{socket}
+	calls := 0
+	owner := WrapPacketConnCleanup(hidden, func() {
+		calls++
+		if err := socket.SetDeadline(time.Time{}); err != nil {
+			t.Errorf("socket already closed: %v", err)
+		}
+	})
+	if _, exposed := owner.(syscall.Conn); exposed {
+		t.Fatal("exposed a hidden raw socket")
+	}
+	_ = owner.Close()
+	_ = owner.Close()
+	if calls != 1 {
+		t.Fatalf("cleanup count=%d", calls)
+	}
+}

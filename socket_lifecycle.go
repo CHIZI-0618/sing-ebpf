@@ -40,6 +40,17 @@ func RegisterPacketConn(registry SocketRegistry, conn net.PacketConn) (SocketReg
 	return RegisterListener(registry, socket)
 }
 
+// RegisterPacketConnCleanup registers a bound socket and returns an idempotent
+// cleanup for the exact cookie published. Call it before closing the socket.
+// A nil cleanup means the caller has no userspace cleanup to perform.
+func RegisterPacketConnCleanup(registry SocketRegistry, conn net.PacketConn) (func(), error) {
+	reg, err := RegisterPacketConn(registry, conn)
+	if err != nil || !reg.Active() || !registry.NeedsUserspaceUnregister() {
+		return nil, err
+	}
+	return cookieCleanup(registry, reg.Cookie), nil
+}
+
 // RegisterListener publishes an already-created listener; ownership of the
 // listener and its registration remains with the caller.
 func RegisterListener(registry SocketRegistry, socket syscall.Conn) (SocketRegistration, error) {
@@ -63,8 +74,11 @@ func SocketCleanup(registry SocketRegistry, raw syscall.RawConn) func() {
 	if err != nil || cookie == 0 {
 		return nil
 	}
-	var once sync.Once
-	return func() { once.Do(func() { _ = registry.UnregisterCookie(cookie) }) }
+	return cookieCleanup(registry, cookie)
+}
+
+func cookieCleanup(registry SocketRegistry, cookie uint64) func() {
+	return sync.OnceFunc(func() { _ = registry.UnregisterCookie(cookie) })
 }
 
 // BindSocketConn retains close ownership while exposing the underlying I/O
@@ -97,12 +111,31 @@ func BindSocketPacketConn(registry SocketRegistry, conn net.PacketConn) net.Pack
 	if err != nil {
 		return conn
 	}
-	return &registeredPacketConn{
-		PacketConn: conn,
-		packet:     bufio.NewPacketConn(conn),
-		raw:        raw,
-		cleanup:    SocketCleanup(registry, raw),
+	return wrapPacketConn(conn, SocketCleanup(registry, raw), raw)
+}
+
+// WrapPacketConnCleanup couples cleanup to the final owner, which may be a
+// transport wrapper around the socket passed to RegisterPacketConnCleanup.
+// Only expose raw socket access when that owner exposes it.
+func WrapPacketConnCleanup(conn net.PacketConn, cleanup func()) net.PacketConn {
+	if cleanup == nil || conn == nil {
+		return conn
 	}
+	var raw syscall.RawConn
+	if socket, ok := conn.(syscall.Conn); ok {
+		if r, err := socket.SyscallConn(); err == nil {
+			raw = r
+		}
+	}
+	return wrapPacketConn(conn, cleanup, raw)
+}
+
+func wrapPacketConn(conn net.PacketConn, cleanup func(), raw syscall.RawConn) net.PacketConn {
+	wrapped := &registeredPacketConn{PacketConn: conn, packet: bufio.NewPacketConn(conn), cleanup: cleanup}
+	if raw == nil {
+		return wrapped
+	}
+	return &registeredRawPacketConn{registeredPacketConn: wrapped, raw: raw}
 }
 
 type registeredConn struct {
@@ -135,7 +168,6 @@ func (c *registeredConn) WriterReplaceable() bool               { return true }
 type registeredPacketConn struct {
 	net.PacketConn
 	packet  N.NetPacketConn
-	raw     syscall.RawConn
 	cleanup func()
 	once    sync.Once
 	err     error
@@ -159,13 +191,18 @@ func (c *registeredPacketConn) Close() error {
 	return c.err
 }
 
-func (c *registeredPacketConn) SyscallConn() (syscall.RawConn, error) { return c.raw, nil }
-func (c *registeredPacketConn) Upstream() any                         { return c.PacketConn }
-func (c *registeredPacketConn) ReaderReplaceable() bool               { return true }
-func (c *registeredPacketConn) WriterReplaceable() bool               { return true }
+type registeredRawPacketConn struct {
+	*registeredPacketConn
+	raw syscall.RawConn
+}
+
+func (c *registeredRawPacketConn) SyscallConn() (syscall.RawConn, error) { return c.raw, nil }
+func (c *registeredPacketConn) Upstream() any                            { return c.PacketConn }
+func (c *registeredPacketConn) ReaderReplaceable() bool                  { return true }
+func (c *registeredPacketConn) WriterReplaceable() bool                  { return true }
 
 var (
 	_ SocketRegistry  = (*SelfBypass)(nil)
 	_ N.NetPacketConn = (*registeredPacketConn)(nil)
-	_ syscall.Conn    = (*registeredPacketConn)(nil)
+	_ syscall.Conn    = (*registeredRawPacketConn)(nil)
 )
