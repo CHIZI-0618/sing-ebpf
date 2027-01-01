@@ -20,7 +20,8 @@ var dataPlaneMaintenanceSchedule = MaintenanceSchedule{
 }
 
 // FlowMaintenance owns assignment/return samples across worker restarts.
-// The zero value is ready to use. Run must have one owner at a time.
+// The zero value is ready to use. Run is the sole writer. It can read
+// pressure directly; external readers use Stats to synchronize with record.
 type FlowMaintenance struct {
 	access          sync.Mutex
 	stats           TCMaintenanceStats
@@ -162,7 +163,7 @@ func (m *FlowMaintenance) maintainTC(job *MaintenanceJob, options FlowMaintenanc
 	}
 	backend := options.TC()
 	if backend == nil || backend.IsClosed() {
-		job.Finish(time.Now(), true, m.Stats().Pressure, nil)
+		job.Finish(time.Now(), true, m.stats.Pressure, nil)
 		return
 	}
 	m.sweepTC(job, backend, options)
@@ -170,7 +171,7 @@ func (m *FlowMaintenance) maintainTC(job *MaintenanceJob, options FlowMaintenanc
 
 func (m *FlowMaintenance) sweepTC(job *MaintenanceJob, backend tcFlowSweeper, options FlowMaintenanceOptions) {
 	maxIdle := tcAssignmentNormalMaxIdle
-	if m.Stats().Pressure {
+	if m.stats.Pressure {
 		maxIdle = tcAssignmentPressureMaxIdle
 	}
 	result, err := backend.SweepFlows(maxIdle, tcAssignmentMaintenanceBudget)

@@ -24,109 +24,86 @@ func (m *FlowMaintenance) Run(ctx context.Context, options FlowMaintenanceOption
 	defer tcTicker.Stop()
 	// Independent jobs share scheduling semantics, never one another's state.
 	tcJob := newTCAssignmentJob()
-	flowJob := NewMaintenanceJob(dataPlaneMaintenanceSchedule)
-	defer func() {
-		tcJob.Stop()
-		flowJob.Stop()
-	}()
-
-	var releaseTimer *time.Timer
-	var releaseTimerChannel <-chan time.Time
-	resetReleaseTimer := func(backend *public.SharedPacketRewriteBackend) {
-		delay, available := backend.NextFlowReleaseDelay(time.Now())
-		if !available {
-			if releaseTimer != nil {
-				releaseTimer.Stop()
-			}
-			releaseTimerChannel = nil
-			return
-		}
-		if releaseTimer == nil {
-			releaseTimer = time.NewTimer(delay)
-		} else {
-			if !releaseTimer.Stop() {
-				select {
-				case <-releaseTimer.C:
-				default:
-				}
-			}
-			releaseTimer.Reset(delay)
-		}
-		releaseTimerChannel = releaseTimer.C
-	}
-	defer func() {
-		if releaseTimer != nil {
-			releaseTimer.Stop()
-		}
-	}()
+	var flowJob MaintenanceJob
+	defer tcJob.Stop()
+	defer flowJob.Stop()
+	// New releases are appended in deadline order. Once armed, the head
+	// deadline cannot move earlier unless the backend changes.
+	var releases MaintenanceJob
+	defer releases.Stop()
+	var backend *public.SharedPacketRewriteBackend
 	var state sharedFlowState
+	var flowWake <-chan struct{}
 	for {
-		var backend *public.SharedPacketRewriteBackend
 		if options.Shared != nil {
-			backend = options.Shared()
-		}
-		var flowWake <-chan struct{}
-		if backend != nil {
-			flowWake = backend.FlowWake()
+			if current := options.Shared(); current != backend {
+				releases.Stop()
+				backend = current
+				flowWake = nil
+				if current != nil {
+					flowWake = current.FlowWake()
+					scheduleFlowRelease(&releases, current.NextFlowReleaseDelay)
+				}
+				state = sharedFlowState{}
+				flowJob.Stop()
+				flowJob = MaintenanceJob{config: dataPlaneMaintenanceSchedule}
+			}
 		}
 		var tcWake <-chan struct{}
 		if tcJob.Channel() == nil {
 			tcWake = options.TCWake
 		}
-		tcMaintenancePending, sweepRequested := false, false
 		select {
 		case <-ctx.Done():
 			return
-		case <-flowWake:
-			resetReleaseTimer(backend)
-			state.knownPressure, sweepRequested = updateSharedFlowWakeState(
-				state.pressure,
-				state.knownPressure,
-				state.scanInProgress,
-				backend.KnownFlowUsage(),
-			)
-			if !sweepRequested {
-				continue
-			}
 		case <-tcWake:
-			tcMaintenancePending = true
-		case <-tcTicker.C:
-			tcMaintenancePending = true
-			// Kernel-only allocations do not appear in KnownFlowUsage and may
-			// never produce a userspace wake. Keep a bounded orphan watchdog.
-			sweepRequested = flowJob.Channel() == nil
+			m.maintainTC(tcJob, options)
+			continue
 		case <-tcJob.Channel():
 			tcJob.Acknowledge()
-			tcMaintenancePending = true
-		case <-releaseTimerChannel:
+			m.maintainTC(tcJob, options)
+			continue
+		case <-tcTicker.C:
+			m.maintainTC(tcJob, options)
+			// Kernel-only allocations need a watchdog even without a wake.
+			if backend == nil || flowJob.Channel() != nil {
+				continue
+			}
+		case <-flowWake:
+			scheduleFlowRelease(&releases, backend.NextFlowReleaseDelay)
+			var sweep bool
+			state.knownPressure, sweep = updateSharedFlowWakeState(state.pressure, state.knownPressure, state.scanInProgress, backend.KnownFlowUsage())
+			if !sweep {
+				continue
+			}
+		case <-releases.Channel():
+			releases.Acknowledge()
+			if _, err := backend.FlushReleasedFlows(time.Now(), sharedFlowReleaseFlushBudget); err != nil && options.OnSharedError != nil {
+				options.OnSharedError(fmt.Errorf("flush released shared-network flows: %w", err))
+			}
+			scheduleFlowRelease(&releases, backend.NextFlowReleaseDelay)
+			continue
 		case <-flowJob.Channel():
 			flowJob.Acknowledge()
-			sweepRequested = true
 		}
-		if tcMaintenancePending {
-			m.maintainTC(tcJob, options)
-		}
-		if backend == nil {
+		if !flowJob.Ready(time.Now()) {
 			continue
 		}
-		now := time.Now()
-		if sweepRequested && !flowJob.Ready(now) {
-			sweepRequested = false
-		}
-		if !sweepRequested {
-			_, flushErr := backend.FlushReleasedFlows(now, sharedFlowReleaseFlushBudget)
-			if flushErr != nil && options.OnSharedError != nil {
-				options.OnSharedError(fmt.Errorf("flush released shared-network flows: %w", flushErr))
-			}
-			resetReleaseTimer(backend)
-			continue
-		}
-
 		if options.SharedEnabled != nil && !options.SharedEnabled() {
 			state = sharedFlowState{lastReservationFailures: state.lastReservationFailures}
 			continue
 		}
-		state.sweep(flowJob, backend, options)
+		state.sweep(&flowJob, backend, options)
+	}
+}
+
+func scheduleFlowRelease(job *MaintenanceJob, next func(time.Time) (time.Duration, bool)) {
+	if job.Channel() != nil {
+		return
+	}
+	now := time.Now()
+	if delay, ok := next(now); ok {
+		job.Schedule(now.Add(delay))
 	}
 }
 
