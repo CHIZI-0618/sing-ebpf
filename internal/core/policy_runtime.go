@@ -23,6 +23,15 @@ func populatePortPolicyMap(mapInstance *CiliumEBPF.Map, entries []compiledPortDe
 	if mapInstance == nil {
 		return errBackendClosed
 	}
+	if len(entries) > 2 && portPolicyUpdateBatchSupport.mode.Load() != mapBatchUnsupported {
+		keys := make([]tcPortKey, len(entries))
+		values := make([]uint8, len(entries))
+		for index, entry := range entries {
+			keys[index], values[index] = entry.key, entry.action
+		}
+		_, err := updateMapBatch(mapInstance, keys, values, 0, &portPolicyUpdateBatchSupport)
+		return err
+	}
 	for _, entry := range entries {
 		if err := mapInstance.Update(&entry.key, &entry.action, CiliumEBPF.UpdateAny); err != nil {
 			return err
@@ -32,6 +41,7 @@ func populatePortPolicyMap(mapInstance *CiliumEBPF.Map, entries []compiledPortDe
 }
 
 var (
+	portPolicyUpdateBatchSupport mapBatchSupport
 	uidPolicyUpdateBatchSupport  mapBatchSupport
 	bypassCIDRUpdateBatchSupport mapBatchSupport
 	bypassCIDRDeleteBatchSupport mapBatchSupport

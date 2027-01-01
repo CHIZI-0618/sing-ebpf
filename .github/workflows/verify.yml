@@ -100,7 +100,7 @@ jobs:
           set -euo pipefail
           go test -c -tags with_ebpf,ebpf_integration -o "$RUNNER_TEMP/core.test" ./internal/core
           sudo env SING_EBPF_INTEGRATION=1 unshare -n "$RUNNER_TEMP/core.test" \
-            -test.run '^$' -test.bench '^Benchmark(TCPAcceptState|ProcessTrackerLookupOwner)$' \
+            -test.run '^$' -test.bench '^Benchmark(TCPAcceptState|ProcessTrackerLookupOwner|PortPolicy)$' \
             -test.count=8 -test.benchtime=200ms -test.benchmem | tee -a verifier.log
 
       - name: Upload verifier log
