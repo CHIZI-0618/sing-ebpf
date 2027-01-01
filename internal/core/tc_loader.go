@@ -64,12 +64,18 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		return nil, err
 	}
 	memlockErr := raiseMemlockLimit()
+	// The unified object references the UDP mirror even for TCP-only
+	// backends. Keep a valid map but avoid allocating unused hash buckets.
+	udpLookupCapacity := config.AssignmentCapacity
+	if !config.EnableUDP {
+		udpLookupCapacity = 1
+	}
 	mapOverrides := map[string]mapSpecOverride{
 		"tc_control":             {name: "sb_tc_ctl", mapType: CiliumEBPF.Array, maxEntries: 1},
 		"tc_bypass_marks":        {name: "sb_tc_byp_mark", mapType: CiliumEBPF.Array, maxEntries: 1},
 		"tc_listener_sockets":    {name: "sb_tc_listen", mapType: CiliumEBPF.SockMap, maxEntries: 4},
 		"tc_assignment":          {name: "sb_tc_assign", mapType: CiliumEBPF.Hash, maxEntries: config.AssignmentCapacity, flags: bpfFlagNoPrealloc},
-		"tc_udp_lookup":          {name: "sb_tc_udplook", mapType: CiliumEBPF.Hash, maxEntries: config.AssignmentCapacity, flags: bpfFlagNoPrealloc},
+		"tc_udp_lookup":          {name: "sb_tc_udplook", mapType: CiliumEBPF.Hash, maxEntries: udpLookupCapacity, flags: bpfFlagNoPrealloc},
 		"tc_assignment_claim":    {name: "sb_tc_claim", mapType: CiliumEBPF.Hash, maxEntries: config.AssignmentCapacity, flags: bpfFlagNoPrealloc},
 		"tc_stats":               {name: "sb_tc_stats", mapType: CiliumEBPF.PerCPUArray, maxEntries: tcStatCount},
 		"tc_uid_policy":          {name: "sb_tc_uid", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(uidEntries)), 1), flags: bpfFlagNoPrealloc},

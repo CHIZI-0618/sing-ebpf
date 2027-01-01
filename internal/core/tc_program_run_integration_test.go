@@ -41,6 +41,9 @@ func TestTCProgramRunIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = backend.Close() })
+	if got := backend.runtime.maps["tc_udp_lookup"].MaxEntries(); got != 1 {
+		t.Fatalf("TCP-only UDP mirror capacity = %d", got)
+	}
 	if err = backend.Enable(); err != nil {
 		t.Fatal(err)
 	}
