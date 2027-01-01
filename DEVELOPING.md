@@ -33,9 +33,11 @@ Treat a missing kernel capability and a removed Go API as separate cases.
 - **Development APIs move together.** Update `sing-ebpf/dev` and the current
   `sing-box/ebpf-inbound` consumer in the same change series. Remove superseded
   entry points, duplicate fields, aliases and branches that only serve older
-  library versions. Pin both consumer modules to the tested commit. Stable
-  dependency builds check the selected module graph. They do not freeze the
-  development API or move a release branch.
+  library versions. Pin both consumer modules to the tested commit. Break an
+  API when it simplifies maintenance or improves measured performance.
+  Do not add shims for older dependency graphs. Run the manual **Check stable
+  dependencies** workflow on the candidate revision when preparing a backport
+  to `main`. Resolve stable-only differences on the backport line.
 - **Diagnostics use one current schema.** For a breaking wire change, advance
   the schema, reserve removed protobuf tags and names, regenerate bindings and
   update the dashboard, benchmark validator and fixtures together. Reject a

@@ -37,19 +37,15 @@ Optional fast paths retain compatible fallbacks.
 
 ## Build
 
-For the sing-box testing line, pin the beta.9 release in the consuming module:
-
-```sh
-go get github.com/CHIZI-0618/sing-ebpf@v0.1.0-beta.9
-```
+For sing-box development, use the exact revision selected by
+[ebpf-inbound](https://github.com/CHIZI-0618/sing-box/blob/ebpf-inbound/go.mod).
+This may be a pseudo-version newer than the latest release.
 
 Release tags follow `dev`. For stable backports, pin a revision of
 [`main`](https://github.com/CHIZI-0618/sing-ebpf/tree/main) with dependencies
 aligned to the stable sing-box line.
 
-The sing-box development branch can pin a newer pseudo-version. Check its
-[go.mod](https://github.com/CHIZI-0618/sing-box/blob/ebpf-inbound/go.mod)
-when reproducing a report. Build for Linux or Android with `with_ebpf`.
+Build for Linux or Android with `with_ebpf`.
 To test this checkout on Linux:
 
 ```sh
