@@ -19,6 +19,32 @@ Either scope may run alone. TCP/UDP and per-scope IPv6 enablement must not leak
 between disabled and enabled paths. Optional cgroup hooks for self-bypass or
 process tracking do not turn TC interception into a cgroup data plane.
 
+## Policy updates
+
+The caller supplies final actions. Each backend owns its compiled prefix
+slices. Destination pass updates accept up to 65,536 canonical prefixes
+per address family. Match `ErrPolicyCapacity` with `errors.Is` for a
+capacity failure. An explicit policy must never be truncated.
+
+The backend compares sorted prefixes while holding the backend lock. It
+skips unchanged writes only with usable state and matching control flags.
+Normally it inserts new keys before deleting obsolete ones. If the union
+exceeds the map limit, it first frees the minimum number of old keys that
+do not overlap any new prefix. If that cannot preserve common coverage,
+the transition fails before changing that family. Updates are incremental.
+Packets may observe intermediate results. Existing flow decisions may
+outlive a successful update.
+
+On failure, undo late deletions, additions and early deletions in reverse
+phase order. IPv4 failure also restores IPv6. If control publication fails,
+restore the prior maps and flags. A failed rollback invalidates the backend.
+Check `RequiresRebuild` before retrying on another snapshot.
+
+Port policies are loaded into fresh hash maps. Tables with up to two keys
+use individual writes. Larger tables use bounded batches when supported,
+with a separate capability result from UID and CIDR tries. A failed load
+closes the unpublished backend.
+
 ## Cgroup redirection
 
 Connect and UDP sendmsg/recvmsg programs attach to a selected cgroup v2 subtree.
