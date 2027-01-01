@@ -4,7 +4,6 @@ package core
 
 import (
 	"bytes"
-	"net/netip"
 	"slices"
 
 	E "github.com/sagernet/sing/common/exceptions"
@@ -87,20 +86,16 @@ func compileActionScope(scope ActionScope, name string) (compiledActionScope, er
 		return result, E.Cause(err, name, " UID policy")
 	}
 	compilePrefixes := func(rules []CIDRDecision, action Decision, echoReplyOnly bool) (dualStackCIDRPrefixes, error) {
-		var prefixes []netip.Prefix
 		for _, rule := range rules {
 			if !rule.Prefix.IsValid() || !rule.Action.Valid() {
 				return dualStackCIDRPrefixes{}, E.New("invalid ", name, " CIDR decision")
 			}
-			if rule.Action == action && (!echoReplyOnly || rule.EchoReply) {
-				prefixes = append(prefixes, rule.Prefix)
-			}
 		}
-		ipv4, ipv6, err := compileCIDRPrefixes(prefixes)
-		if len(ipv4) > maxDestinationCIDRPolicyEntries || len(ipv6) > maxDestinationCIDRPolicyEntries {
-			return dualStackCIDRPrefixes{}, E.Cause(ErrPolicyCapacity, name, " CIDR")
+		prefixes, err := compileCIDRDecisions(rules, action, echoReplyOnly)
+		if err != nil {
+			return dualStackCIDRPrefixes{}, E.Cause(err, name, " CIDR")
 		}
-		return dualStackCIDRPrefixes{ipv4, ipv6}, err
+		return prefixes, nil
 	}
 	if result.includeSource, err = compilePrefixes(scope.SourceCIDR, DecisionIntercept, false); err != nil {
 		return result, err

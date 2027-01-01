@@ -119,14 +119,19 @@ func TestCompileUID1052UsesConfiguredPolicy(t *testing.T) {
 }
 
 func TestCompileCIDRPrefixes(t *testing.T) {
-	ipv4, ipv6, err := compileCIDRPrefixes([]netip.Prefix{
+	var decisions []CIDRDecision
+	for _, p := range []netip.Prefix{
 		netip.MustParsePrefix("10.0.0.0/9"),
 		netip.MustParsePrefix("10.128.0.0/9"),
 		netip.MustParsePrefix("10.0.0.0/8"),
 		netip.MustParsePrefix("::ffff:192.0.2.0/120"),
 		netip.MustParsePrefix("2001:db8::/33"),
 		netip.MustParsePrefix("2001:db8:8000::/33"),
-	})
+	} {
+		decisions = append(decisions, CIDRDecision{Prefix: p, Action: DecisionPass})
+	}
+	policy, err := compileDestinationPassDecisions(decisions)
+	ipv4, ipv6 := policy.ipv4, policy.ipv6
 	if err != nil {
 		t.Fatal(err)
 	}

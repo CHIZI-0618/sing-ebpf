@@ -160,14 +160,64 @@ func subtractUIDRanges(includeRanges []UIDRange, excludeRanges []UIDRange) []UID
 	return result
 }
 
-func compileCIDRPrefixes(prefixes []netip.Prefix) ([]netip.Prefix, []netip.Prefix, error) {
-	var ipv4Builder netipx.IPSetBuilder
-	var ipv6Builder netipx.IPSetBuilder
-	for _, prefix := range prefixes {
-		if !prefix.IsValid() {
+// CIDR decisions have already been validated by the caller. Check the
+// selected subsequence, since force, bypass and echo can overlap each other.
+func compileCIDRDecisions(rules []CIDRDecision, action Decision, echoOnly bool) (dualStackCIDRPrefixes, error) {
+	selected := func(r CIDRDecision) bool { return r.Action == action && (!echoOnly || r.EchoReply) }
+	var last netip.Prefix
+	var n4, n6 int
+	for _, r := range rules {
+		if !selected(r) {
 			continue
 		}
-		prefix = prefix.Masked()
+		p := r.Prefix
+		if p != p.Masked() || p.Addr().Is4In6() || !canonicalSuccessor(last, p) {
+			return normalizeCIDRDecisions(rules, selected)
+		}
+		if p.Addr().Is4() {
+			n4++
+		} else {
+			n6++
+		}
+		last = p
+	}
+	// A later prefix could cover earlier entries. Only enforce capacity
+	// after verifying the entire input, even when the count is already high.
+	if max(n4, n6) > maxDestinationCIDRPolicyEntries {
+		return dualStackCIDRPrefixes{}, ErrPolicyCapacity
+	}
+	if n4+n6 == 0 {
+		return dualStackCIDRPrefixes{}, nil
+	}
+	prefixes := make([]netip.Prefix, 0, n4+n6)
+	for _, r := range rules {
+		if selected(r) {
+			prefixes = append(prefixes, r.Prefix)
+		}
+	}
+	return dualStackCIDRPrefixes{ipv4: prefixes[:n4:n4], ipv6: prefixes[n4:]}, nil
+}
+
+// For masked prefixes ordered by address, only the previous prefix can
+// contain the next one. Equal-length siblings must also be merged.
+func canonicalSuccessor(prev, next netip.Prefix) bool {
+	if !prev.IsValid() {
+		return true
+	}
+	if !prev.Addr().Less(next.Addr()) || prev.Contains(next.Addr()) {
+		return false
+	}
+	return prev.Bits() != next.Bits() || prev.Bits() == 0 || !netip.PrefixFrom(prev.Addr(), prev.Bits()-1).Contains(next.Addr())
+}
+
+func normalizeCIDRDecisions(rules []CIDRDecision, selected func(CIDRDecision) bool) (dualStackCIDRPrefixes, error) {
+	var ipv4Builder netipx.IPSetBuilder
+	var ipv6Builder netipx.IPSetBuilder
+	for _, r := range rules {
+		if !selected(r) {
+			continue
+		}
+		prefix := r.Prefix.Masked()
 		if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
 			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96).Masked()
 		}
@@ -179,32 +229,51 @@ func compileCIDRPrefixes(prefixes []netip.Prefix) ([]netip.Prefix, []netip.Prefi
 	}
 	ipv4Set, err := ipv4Builder.IPSet()
 	if err != nil {
-		return nil, nil, err
+		return dualStackCIDRPrefixes{}, err
 	}
 	ipv6Set, err := ipv6Builder.IPSet()
 	if err != nil {
-		return nil, nil, err
+		return dualStackCIDRPrefixes{}, err
 	}
-	return ipv4Set.Prefixes(), ipv6Set.Prefixes(), nil
+	policy := dualStackCIDRPrefixes{ipv4: ipv4Set.Prefixes(), ipv6: ipv6Set.Prefixes()}
+	if max(len(policy.ipv4), len(policy.ipv6)) > maxDestinationCIDRPolicyEntries {
+		return dualStackCIDRPrefixes{}, ErrPolicyCapacity
+	}
+	return policy, nil
+}
+
+// Count unchanged entries before allocating the two writable rollback
+// buffers. Fast-forward equal prefixes in both passes for sparse changes.
+func commonCIDRCount(a, b []netip.Prefix) int {
+	count := 0
+	for len(a) > 0 && len(b) > 0 {
+		if a[0] == b[0] {
+			count++
+			a, b = a[1:], b[1:]
+		} else if a[0].Addr().Less(b[0].Addr()) {
+			a = a[1:]
+		} else {
+			b = b[1:]
+		}
+	}
+	return count
 }
 
 // Both inputs are canonical, disjoint within each family and ordered by
 // address (IPSet.Prefixes or compileHostPrefixes). Keep the delta ordered.
 func destinationCIDRPolicyDelta(current, next []netip.Prefix) (additions, removals []netip.Prefix) {
+	common := commonCIDRCount(current, next)
+	additions = make([]netip.Prefix, 0, len(next)-common)
+	removals = make([]netip.Prefix, 0, len(current)-common)
 	for len(current) > 0 && len(next) > 0 {
-		switch current[0].Addr().Compare(next[0].Addr()) {
-		case -1:
+		if current[0] == next[0] {
+			current, next = current[1:], next[1:]
+		} else if current[0].Addr().Less(next[0].Addr()) {
 			removals = append(removals, current[0])
 			current = current[1:]
-		case 1:
+		} else {
 			additions = append(additions, next[0])
 			next = next[1:]
-		default:
-			if current[0] != next[0] {
-				removals = append(removals, current[0])
-				additions = append(additions, next[0])
-			}
-			current, next = current[1:], next[1:]
 		}
 	}
 	return append(additions, next...), append(removals, current...)
