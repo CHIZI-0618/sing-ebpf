@@ -4,6 +4,7 @@ package core
 
 import (
 	"bytes"
+	"encoding/binary"
 	"net/netip"
 	"testing"
 
@@ -131,7 +132,28 @@ func TestSelectedPortDropIntegration(t *testing.T) {
 		}
 		check(checksumTestUDPPacket(client, remote, 50001, 443, false), testTCActShot)
 		check(checksumTestUDPPacket(netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::2"), 50002, 443, false), testTCActShot)
+		// Reuse the same IDs out of order. External fragments must never
+		// inherit a port verdict, even behind an IPv6 destination header.
+		for _, offset := range []uint16{8, 1, 8} {
+			v4 := testIPv4TCPPacket(client, remote, 50003, 8443)
+			if offset == 1 {
+				binary.BigEndian.PutUint16(v4[20:22], 0x2000)
+			} else {
+				binary.BigEndian.PutUint16(v4[20:22], 1)
+			}
+			check(v4, testTCActUnspec)
+			v6 := testIPv6TCPPacket(netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::2"), 50003, 8443, &offset)
+			const payload = 14 + 40
+			packet := make([]byte, len(v6)+8)
+			copy(packet, v6[:payload])
+			packet[20], packet[payload] = 60, v6[20]
+			binary.BigEndian.PutUint16(packet[18:20], uint16(len(packet)-payload))
+			copy(packet[payload+8:], v6[payload:])
+			check(packet, testTCActUnspec)
+		}
 		check(testIPv4TCPPacket(client, remote, 50003, 8443), testTCActShot)
+		atomic := uint16(0)
+		check(testIPv6TCPPacket(netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::2"), 50003, 8443, &atomic), testTCActShot)
 		check(testIPv4TCPPacket(client, remote, 50004, 443), testTCActRedirect)
 		check(testIPv4TCPPacket(client, netip.MustParseAddr("198.51.100.1"), 50005, 8443), testTCActUnspec)
 		check(testIPv4TCPPacket(client, netip.MustParseAddr("198.18.0.1"), 50006, 8443), testTCActRedirect)
