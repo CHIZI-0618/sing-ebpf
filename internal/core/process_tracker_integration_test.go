@@ -191,3 +191,33 @@ func assertProcessTrackerSocketReleased(t *testing.T, tracker *ProcessTracker, m
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func BenchmarkProcessTrackerLookupOwner(b *testing.B) {
+	requireEBPFIntegration(b, "benchmark socket ownership lookups")
+	owners, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{Type: CiliumEBPF.LRUHash, KeySize: 8, ValueSize: 8, MaxEntries: compactProcessSocketOwnerCapacity})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer owners.Close()
+	owner := ProcessSocketOwner{ProcessID: 42, UserID: 1000}
+	if err = owners.Put(uint64(1), owner); err != nil {
+		b.Fatal(err)
+	}
+	tracker := &ProcessTracker{owners: owners}
+	b.Run("hit", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if got, err := tracker.LookupOwner(1); err != nil || got != owner {
+				b.Fatalf("%+v: %v", got, err)
+			}
+		}
+	})
+	b.Run("miss", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := tracker.LookupOwner(2); !errors.Is(err, CiliumEBPF.ErrKeyNotExist) || !errors.Is(err, unix.ENOENT) {
+				b.Fatal(err)
+			}
+		}
+	})
+}

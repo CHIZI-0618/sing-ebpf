@@ -3,9 +3,12 @@
 package core
 
 import (
+	"fmt"
 	"runtime"
 	"slices"
 	"sync"
+	"syscall"
+	"unsafe"
 
 	CiliumEBPF "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
@@ -407,6 +410,8 @@ func (t *ProcessTracker) metadataFD() int {
 	return t.metadata.FD()
 }
 
+var errProcessOwnerMissing = fmt.Errorf("lookup: %w (%w)", CiliumEBPF.ErrKeyNotExist, syscall.ENOENT)
+
 func (t *ProcessTracker) LookupOwner(socketCookie uint64) (ProcessSocketOwner, error) {
 	if t == nil || socketCookie == 0 {
 		return ProcessSocketOwner{}, E.New("invalid eBPF process owner lookup")
@@ -417,7 +422,10 @@ func (t *ProcessTracker) LookupOwner(socketCookie uint64) (ProcessSocketOwner, e
 		return ProcessSocketOwner{}, E.New("invalid eBPF process owner lookup")
 	}
 	var owner ProcessSocketOwner
-	if err := t.owners.Lookup(&socketCookie, &owner); err != nil {
+	if err := lookupMap(t.owners.FD(), unsafe.Pointer(&socketCookie), unsafe.Pointer(&owner)); err != nil {
+		if err == syscall.ENOENT {
+			return ProcessSocketOwner{}, errProcessOwnerMissing
+		}
 		return ProcessSocketOwner{}, err
 	}
 	return owner, nil
