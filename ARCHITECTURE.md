@@ -109,7 +109,7 @@ Each directory under `runtime/` remains part of a complete resource owner:
 
 ### TC socket-assignment runtime
 
-- `runtime/tc_dataplane.go`
+- `runtime/tc_dataplane.go`, `runtime/tc_attach.go`, `runtime/tc_attachment_update.go` and `runtime/tc_close.go`
 - `runtime/tc_reconcile.go`
 - `runtime/tc_netlink.go`
 - `runtime/tc_delivery.go`
@@ -369,7 +369,17 @@ scan outcomes. `KernelEventDropsKnown` is false before a successful watchdog
 sample and after a failed read. A cached count without that flag is not a
 current measurement.
 
-Shared rewrite and TC assignment/return jobs use one bounded scheduling model,
+`runtime.FlowMaintenance.Run` runs on the caller's goroutine. The caller owns
+cancellation, joins the worker before closing its backends and supplies
+synchronous error and pressure callbacks. `Stats` returns a consistent copy
+without holding a lock across kernel operations. Reuse the same owner across
+worker restarts to preserve TC peaks and partial-scan history.
+
+TC has a two-second cooldown in both standalone and mixed operation. Shared
+rewrite has a five-second cooldown and a separate release timer. Both scan
+up to 1024 entries per map per pass. Shared release flushes process up to
+4096 entries. Token reservation failures keep the shorter idle limit through
+partial scans. The two jobs use one bounded scheduling model,
 with independent cursors, deadlines and pressure state. Activity coalesces;
 partial scans continue shortly, failures back off, and a minute watchdog
 observes kernel-only allocations. Complete scans are required to clear pressure.

@@ -13,7 +13,7 @@ Paths beginning with a directory name start at the sing-box root. User options a
 - `lifecycle_*.go` constructs listeners and connects the selected runtimes.
   `interface_*.go` translates network-manager events into reconciliation.
 - sing-ebpf owns programs, maps, attachment mechanisms, kernel compatibility,
-  routing resources and generic maintenance scheduling. Its runtime snapshots
+  routing resources and the TC/shared worker in `runtime.FlowMaintenance`. Its runtime snapshots
   describe effective resources without exposing kernel handles.
 - sing-box owns DNS/FakeIP integration, rule-set and package policy translation,
   listener metadata, routing, NAT sessions, application logs and API encoding.
