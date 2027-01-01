@@ -144,17 +144,17 @@ func TestTCSelectionRequiresListenerRegistration(t *testing.T) {
 	b := &TCBackend{runtime: &tcRuntime{programs: make([]*CiliumEBPF.Program, tcProgramCount)}, tcpListenerMap: true, udpListenerMap: true,
 		control: tcControl{Flags: tcFlagTCP | tcFlagUDP}, tcpListenerEnabled: [2]bool{true, true}, udpListenerEnabled: [2]bool{true, false}}
 	for _, name := range []string{"tcp_listener", "udp_listener", "udp_sk_lookup"} {
-		if s := b.Selections()[name]; s.Verified {
+		if s := b.SelectionSnapshot().Selections[name]; s.Verified {
 			t.Fatalf("unregistered listener reported as verified: %s", name)
 		}
 	}
 	b.tcpListenerModes[0] = tcListenerInSockmap
-	if b.Selections()["tcp_listener"].Verified {
+	if b.SelectionSnapshot().Selections["tcp_listener"].Verified {
 		t.Fatal("IPv4 registration hid an unregistered IPv6 listener")
 	}
 	b.tcpListenerModes[1] = tcListenerInSockmap
 	b.udpListenerModes[0] = tcListenerByPort
-	states := b.Selections()
+	states := b.SelectionSnapshot().Selections
 	if states["tcp_listener"].Selected != "sockmap" || states["udp_listener"].Selected != "direct" {
 		t.Fatalf("wrong runtime selection: %+v", states)
 	}
@@ -200,10 +200,10 @@ func TestTCBackendDirectListenersSkipRegistration(t *testing.T) {
 	if mode := b.UDPListenerLookupMode(); mode != "direct" {
 		t.Fatalf("UDPListenerLookupMode = %q, want direct", mode)
 	}
-	if mode := b.TCPListenerLookupMode(); mode != "direct" {
+	if mode := b.SelectionSnapshot().ListenerLookupMode; mode != "direct" {
 		t.Fatalf("TCPListenerLookupMode = %q, want direct", mode)
 	}
-	states := b.Selections()
+	states := b.SelectionSnapshot().Selections
 	for _, name := range []string{"tcp_listener", "udp_listener"} {
 		if state := states[name]; !state.Verified || state.Selected != "direct" {
 			t.Fatalf("%s selection = %+v, want verified direct", name, state)

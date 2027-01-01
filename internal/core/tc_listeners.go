@@ -209,14 +209,6 @@ func (b *TCBackend) useDirectTCPListenersLocked() error {
 	return closeErr
 }
 
-// TCPListenerLookupMode reports "sockmap" or "direct", or "mixed" when one
-// registered listener family is in the SOCKMAP and the other is found by port.
-func (b *TCBackend) TCPListenerLookupMode() string {
-	b.access.RLock()
-	defer b.access.RUnlock()
-	return b.tcpListenerLookupModeLocked()
-}
-
 func (b *TCBackend) tcpListenerLookupModeLocked() string {
 	if !b.tcpListenerMap {
 		return "direct"

@@ -63,17 +63,6 @@ func rejectBackend(states BackendSelections, name, candidate, stage, reason stri
 	states[name] = s
 }
 
-// Selections reads the effective object and listener state under one lock.
-// It performs no feature probes, map inspection or syscalls.
-func (b *TCBackend) Selections() BackendSelections {
-	if b == nil {
-		return nil
-	}
-	b.access.RLock()
-	defer b.access.RUnlock()
-	return b.selectionsLocked()
-}
-
 func (b *TCBackend) selectionsLocked() BackendSelections {
 	states := b.selections.Snapshot()
 	if b.runtime == nil {

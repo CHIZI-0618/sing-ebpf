@@ -33,7 +33,7 @@ func TestTCPListenerDirectFallbackIntegration(t *testing.T) {
 		backend.Close()
 		t.Fatal(err)
 	}
-	if backend.TCPListenerLookupMode() != "direct" || old.FD() != -1 || backend.DeliveryIngressProgramFD() < 0 {
+	if backend.SelectionSnapshot().ListenerLookupMode != "direct" || old.FD() != -1 || backend.DeliveryIngressProgramFD() < 0 {
 		t.Fatal("fallback did not replace/close the old delivery program")
 	}
 	backend.access.Lock()
@@ -80,7 +80,7 @@ func TestUDPListenerSockmapFallbackIntegration(t *testing.T) {
 	if mode := backend.UDPListenerLookupMode(); mode != "sockmap" && mode != "direct" {
 		t.Fatalf("unexpected UDP listener lookup mode %q", mode)
 	}
-	if state := backend.Selections()["udp_listener"]; !state.Verified || state.Selected != backend.UDPListenerLookupMode() {
+	if state := backend.SelectionSnapshot().Selections["udp_listener"]; !state.Verified || state.Selected != backend.UDPListenerLookupMode() {
 		t.Fatalf("actual listener registration not reflected in selection: %+v", state)
 	}
 }
@@ -242,7 +242,7 @@ func TestTCPListenerMixedLookupModeIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer backend.Close()
-	if backend.TCPListenerLookupMode() != "sockmap" {
+	if backend.SelectionSnapshot().ListenerLookupMode != "sockmap" {
 		t.Skip("the kernel has no SOCKMAP listener lookup")
 	}
 	register := func(network string, mptcp bool) int {
@@ -271,19 +271,19 @@ func TestTCPListenerMixedLookupModeIntegration(t *testing.T) {
 		return protocol
 	}
 	register("tcp4", false)
-	if mode := backend.TCPListenerLookupMode(); mode != "sockmap" {
+	if mode := backend.SelectionSnapshot().ListenerLookupMode; mode != "sockmap" {
 		t.Fatalf("lookup mode with a plain listener = %q, want sockmap", mode)
 	}
 	if register("tcp6", true) != unix.IPPROTO_MPTCP {
 		t.Skip("the kernel does not provide MPTCP listeners")
 	}
-	if mode := backend.TCPListenerLookupMode(); mode != "mixed" {
+	if mode := backend.SelectionSnapshot().ListenerLookupMode; mode != "mixed" {
 		t.Fatalf("lookup mode = %q, want mixed", mode)
 	}
 	// Re-registering the IPv4 family with an MPTCP listener clears its
 	// SOCKMAP slot, leaving both families found by port.
 	register("tcp4", true)
-	if mode := backend.TCPListenerLookupMode(); mode != "direct" {
+	if mode := backend.SelectionSnapshot().ListenerLookupMode; mode != "direct" {
 		t.Fatalf("lookup mode = %q, want direct", mode)
 	}
 }

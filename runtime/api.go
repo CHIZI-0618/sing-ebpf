@@ -180,15 +180,13 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 	if d.backend != nil {
 		snapshot = d.backend.SelectionSnapshot()
 	}
-	selections := snapshot.Selections
-	if selections == nil {
-		selections = make(core.BackendSelections)
+	if snapshot.Selections == nil {
+		snapshot.Selections = make(core.BackendSelections)
 	}
-	udpListenerLookupMode := snapshot.UDPListenerLookupMode
-	udpListenerLookupFallback := ""
+	selections := snapshot.Selections
 	if d.delivery != nil {
-		udpListenerLookupMode = d.delivery.udpLookupMode
-		udpListenerLookupFallback = d.delivery.udpLookupFallback
+		snapshot.UDPListenerLookupMode = d.delivery.udpLookupMode
+		snapshot.UDPListenerLookupFallback = d.delivery.udpLookupFallback
 		selections["delivery_link"] = d.delivery.deliverySelection.Snapshot()
 		selections["delivery_hook"] = d.delivery.hookSelection.Snapshot()
 		for _, attachment := range d.attachments {
@@ -201,10 +199,10 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 			}
 			selections["shared_redirect"] = ordinaryRedirect("interface_classification")
 		}
-		if udpListenerLookupMode != "" {
+		if snapshot.UDPListenerLookupMode != "" {
 			selection := selections["udp_sk_lookup"]
-			selection.Verify(udpListenerLookupMode, "attach")
-			selection.FallbackReason = udpListenerLookupFallback
+			selection.Verify(snapshot.UDPListenerLookupMode, "attach")
+			selection.FallbackReason = snapshot.UDPListenerLookupFallback
 			if d.delivery.udpLookupSelection != nil {
 				selection = d.delivery.udpLookupSelection.Snapshot()
 			}
@@ -214,19 +212,13 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 	// The optional object may be loaded but not attached. Only udp_delivery
 	// describes the live dispatch path; keep the object's evidence in that state.
 	delete(selections, "udp_sk_lookup")
-	return core.TCDiagnostics{
-		Selections:                selections,
-		NetworkInfo:               info,
-		ListenerLookupMode:        snapshot.ListenerLookupMode,
-		UDPListenerLookupMode:     udpListenerLookupMode,
-		UDPListenerLookupFallback: udpListenerLookupFallback,
-		AttachmentMode:            mode,
-		AttachmentCount:           len(d.attachments),
-		RetiredAttachmentCount:    len(d.retiredAttachments),
-		RetiredDeliveryCount:      len(d.retiredDeliveries),
-		Priority:                  d.priority,
-		RequiresRebuild:           snapshot.RequiresRebuild,
-	}
+	snapshot.NetworkInfo = info
+	snapshot.AttachmentMode = mode
+	snapshot.AttachmentCount = len(d.attachments)
+	snapshot.RetiredAttachmentCount = len(d.retiredAttachments)
+	snapshot.RetiredDeliveryCount = len(d.retiredDeliveries)
+	snapshot.Priority = d.priority
+	return snapshot
 }
 
 func (d *tcDataPlane) Reconcile(localInterface string, sharedInterfaces []string, hostAddresses []netip.Addr) error {

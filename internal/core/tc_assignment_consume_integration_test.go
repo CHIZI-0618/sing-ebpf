@@ -59,7 +59,7 @@ func TestTCPAssignmentSYNConsumeIntegration(t *testing.T) {
 				if value := lookup(true); value.Generation != first.Generation {
 					t.Fatalf("retransmission changed generation: before=%+v after=%+v", first, value)
 				}
-				selection := backend.Selections()["tcp_assignment_consume"]
+				selection := backend.SelectionSnapshot().Selections["tcp_assignment_consume"]
 				if expected := os.Getenv("SING_EBPF_TEST_TCP_CONSUME"); !fallback && expected != "" && selection.Selected != expected {
 					t.Fatalf("consume selection=%+v, want %s", selection, expected)
 				}

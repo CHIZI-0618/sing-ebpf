@@ -132,7 +132,7 @@ func TestTCObjectSelectionMatrixIntegration(t *testing.T) {
 			if backend.selfStorageActive != test.storage {
 				t.Fatalf("selected storage path drifted: active=%v want=%v", backend.selfStorageActive, test.storage)
 			}
-			states := backend.Selections()
+			states := backend.SelectionSnapshot().Selections
 			if os.Getenv("SING_EBPF_VERIFIER_AUDIT") == "1" {
 				auditVerifierPrograms(t, backend.runtime.programs)
 			}

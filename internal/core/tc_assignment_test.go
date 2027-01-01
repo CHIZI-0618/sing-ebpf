@@ -217,7 +217,7 @@ func TestTCPAssignmentConsumeFallbackAndGeneration(t *testing.T) {
 			if err = backend.runtime.maps["tc_udp_lookup"].Lookup(key, &mirror); err != nil || mirror != sentinel {
 				t.Fatalf("TCP touched UDP mirror: value=%+v err=%v", mirror, err)
 			}
-			selection := backend.Selections()["tcp_assignment_consume"]
+			selection := backend.SelectionSnapshot().Selections["tcp_assignment_consume"]
 			if !selection.Verified || (selection.Selected == "lookup_only") !=
 				(backend.flowStore.assignment.consumeMode.Load() == mapLookupAndDeleteUnsupported) {
 				t.Fatalf("wrong actual consume selection: %+v", selection)
