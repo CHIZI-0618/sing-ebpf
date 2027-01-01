@@ -126,13 +126,19 @@ func (b *SharedPacketRewriteBackend) updateDestinationCIDRPolicy(policy dualStac
 		}
 		return false, err
 	}
+	if !changed && b.bypassIPv4Count == len(ipv4) && b.bypassIPv6Count == len(ipv6) &&
+		(b.control.Flags&sharedPacketRewriteFlagBypassIPv4 != 0) == (len(ipv4) > 0) &&
+		(b.control.Flags&sharedPacketRewriteFlagBypassIPv6 != 0) == (len(ipv6) > 0) &&
+		(!sharedNetworkBypassFlowCacheRequired(b.control.Flags) || b.control.Flags&sharedPacketRewriteFlagBypassFlowCache != 0) {
+		return false, nil
+	}
 	oldIPv4 := b.bypassIPv4CIDR
 	oldIPv6 := b.bypassIPv6CIDR
 	oldIPv4Count := b.bypassIPv4Count
 	oldIPv6Count := b.bypassIPv6Count
 	oldFlags := b.control.Flags
-	b.bypassIPv4CIDR = slices.Clone(ipv4)
-	b.bypassIPv6CIDR = slices.Clone(ipv6)
+	b.bypassIPv4CIDR = ipv4
+	b.bypassIPv6CIDR = ipv6
 	b.bypassIPv4Count = len(ipv4)
 	b.bypassIPv6Count = len(ipv6)
 	if err = b.updatePolicyFlagsLocked(); err != nil {

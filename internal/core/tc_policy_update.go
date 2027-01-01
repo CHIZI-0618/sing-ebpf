@@ -67,13 +67,17 @@ func (b *TCBackend) updateDestinationCIDRPolicy(policy dualStackCIDRPrefixes, sh
 		}
 		return false, err
 	}
+	if !changed && (b.control.Flags&flagIPv4 != 0) == (len(policy.ipv4) > 0) &&
+		(b.control.Flags&flagIPv6 != 0) == (len(policy.ipv6) > 0) {
+		return false, nil
+	}
 	previousFlags := b.control.Flags
 	if shared {
-		b.sharedBypassIPv4 = slices.Clone(policy.ipv4)
-		b.sharedBypassIPv6 = slices.Clone(policy.ipv6)
+		b.sharedBypassIPv4 = policy.ipv4
+		b.sharedBypassIPv6 = policy.ipv6
 	} else {
-		b.bypassIPv4 = slices.Clone(policy.ipv4)
-		b.bypassIPv6 = slices.Clone(policy.ipv6)
+		b.bypassIPv4 = policy.ipv4
+		b.bypassIPv6 = policy.ipv6
 	}
 	if len(policy.ipv4) > 0 {
 		b.control.Flags |= flagIPv4

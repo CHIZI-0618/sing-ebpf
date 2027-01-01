@@ -69,6 +69,10 @@ func (b *CgroupBackend) updateDestinationCIDRPolicy(policy dualStackCIDRPrefixes
 		}
 		return false, err
 	}
+	if !changed && b.runtime.bypass_ipv4_policy == (len(policy.ipv4) > 0) &&
+		b.runtime.bypass_ipv6_policy == (len(policy.ipv6) > 0) {
+		return false, nil
+	}
 	// The cgroup program consults the destination-CIDR bypass map only when
 	// the corresponding BypassIPv4/BypassIPv6 control flag is set. Those flags
 	// were derived once, at prepare time, from the static pass policy (the
@@ -78,8 +82,8 @@ func (b *CgroupBackend) updateDestinationCIDRPolicy(policy dualStackCIDRPrefixes
 	// Recompute the flags from the new policy and refresh the control block,
 	// matching TCBackend.updateDestinationCIDRPolicy.
 	previousIPv4Flag, previousIPv6Flag := b.runtime.bypass_ipv4_policy, b.runtime.bypass_ipv6_policy
-	b.bypassIPv4CIDR = slices.Clone(policy.ipv4)
-	b.bypassIPv6CIDR = slices.Clone(policy.ipv6)
+	b.bypassIPv4CIDR = policy.ipv4
+	b.bypassIPv6CIDR = policy.ipv6
 	b.runtime.bypass_ipv4_policy = len(policy.ipv4) > 0
 	b.runtime.bypass_ipv6_policy = len(policy.ipv6) > 0
 	if err = b.updateCgroupControl(b.listenerPort); err != nil {

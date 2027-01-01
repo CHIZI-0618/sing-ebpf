@@ -8,6 +8,8 @@ import (
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
+// Each update owns its canonical slices. A backend can retain them after
+// publication without aliasing the caller or another backend.
 func compileDestinationPassDecisions(decisions []CIDRDecision) (dualStackCIDRPrefixes, error) {
 	prefixes := make([]netip.Prefix, 0, len(decisions))
 	for _, decision := range decisions {
