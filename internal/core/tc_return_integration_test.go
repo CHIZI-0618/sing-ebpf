@@ -106,15 +106,15 @@ func testTCReleasedReturnRouteReclaim(t *testing.T, mode int32) {
 	b.runtime.maps["tc_return"] = returnMap
 	b.flowStore.assignment.capacity = 8
 	destination := netip.MustParseAddrPort("203.0.113.10:443")
-	// Stamps are CLOCK_MONOTONIC, which in a freshly booted test VM may still
-	// be below the grace, so the test never subtracts from the current time:
-	// 1 is the oldest stamp that still counts as seen. The release check
-	// only applies once the clock has passed the grace, so wait for that.
-	for monotonicNowNS() <= 2*uint64(tcReleasedReturnGrace) {
+	// Keep quiet stamps older than the release grace but younger than the
+	// one-hour idle timeout, even on long-running hosts. Wait on fresh VMs
+	// so subtracting the interval cannot underflow or produce a zero stamp.
+	const quietAge = 2 * uint64(tcReleasedReturnGrace)
+	for monotonicNowNS() <= quietAge {
 		time.Sleep(100 * time.Millisecond)
 	}
 	now := monotonicNowNS()
-	const quiet = 1
+	quiet := now - quietAge
 	put := func(port uint16, lastSeen, generation uint64) (netip.AddrPort, tcAssignKey) {
 		source := netip.AddrPortFrom(netip.MustParseAddr("192.0.2.2"), port)
 		key, _ := makeTCAssignKey(ProtocolTCP, destination, source, 0)
