@@ -28,6 +28,13 @@ jobs:
         with:
           go-version: 1.26.11
 
+      - name: Check release API and stable dependencies
+        if: github.repository == 'CHIZI-0618/sing-ebpf' && github.ref != 'refs/heads/main'
+        run: |
+          git fetch --no-tags --depth=2 origin refs/heads/main:refs/remotes/origin/main refs/tags/v0.1.0-beta.9:refs/tags/v0.1.0-beta.9
+          go install golang.org/x/exp/cmd/apidiff@v0.0.0-20261124000051-d6646c509b6d
+          bash .github/scripts/check-compatibility.sh
+
       - name: Setup Android NDK
         id: setup-ndk
         uses: nttld/setup-ndk@v1
