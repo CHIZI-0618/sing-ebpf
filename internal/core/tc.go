@@ -210,6 +210,7 @@ type TCBackend struct {
 	bypassPolicyMap     *CiliumEBPF.Map
 	bypassPolicyPending bool
 	flowStore           tcFlowStore
+	statsBatch          mapBatchSupport
 	selfMapExternal     bool
 	selfStorageExternal bool
 	selfStorageActive   bool
@@ -441,53 +442,23 @@ func (b *TCBackend) Stats() (TCStats, error) {
 	if statsMap == nil {
 		return TCStats{}, errBackendClosed
 	}
-	read := func(index uint32) (uint64, error) {
-		var perCPU []uint64
-		if err := statsMap.Lookup(&index, &perCPU); err != nil {
-			return 0, err
-		}
-		var total uint64
-		for _, value := range perCPU {
-			total += value
-		}
-		return total, nil
-	}
-	var stats TCStats
-	var err error
-	if stats.SocketLookupFailures, err = read(tcStatSocketLookupFailure); err != nil {
+	totals, err := b.readStats(statsMap)
+	if err != nil {
 		return TCStats{}, err
 	}
-	if stats.SKAssignFailures, err = read(tcStatSKAssignFailure); err != nil {
-		return TCStats{}, err
-	}
-	if stats.AssignmentUpdateFailures, err = read(tcStatAssignmentUpdateFailure); err != nil {
-		return TCStats{}, err
-	}
-	if stats.LocalFragmentPasses, err = read(tcStatLocalFragmentPass); err != nil {
-		return TCStats{}, err
-	}
-	if stats.SharedFragmentPasses, err = read(tcStatSharedFragmentPass); err != nil {
-		return TCStats{}, err
-	}
-	if stats.ReturnUpdateFailures, err = read(tcStatReturnUpdateFailure); err != nil {
-		return TCStats{}, err
-	}
-	if stats.ReturnConflicts, err = read(tcStatReturnConflict); err != nil {
-		return TCStats{}, err
-	}
-	if stats.ReturnFlowMissing, err = read(tcStatReturnFlowMissing); err != nil {
-		return TCStats{}, err
-	}
-	if stats.ReturnGenerationMismatch, err = read(tcStatReturnGenerationMismatch); err != nil {
-		return TCStats{}, err
-	}
-	if stats.ReturnFragmentMissing, err = read(tcStatReturnFragmentMissing); err != nil {
-		return TCStats{}, err
-	}
-	if stats.ReturnFragmentExpired, err = read(tcStatReturnFragmentExpired); err != nil {
-		return TCStats{}, err
-	}
-	return stats, nil
+	return TCStats{
+		SocketLookupFailures:     totals[tcStatSocketLookupFailure],
+		SKAssignFailures:         totals[tcStatSKAssignFailure],
+		AssignmentUpdateFailures: totals[tcStatAssignmentUpdateFailure],
+		LocalFragmentPasses:      totals[tcStatLocalFragmentPass],
+		SharedFragmentPasses:     totals[tcStatSharedFragmentPass],
+		ReturnUpdateFailures:     totals[tcStatReturnUpdateFailure],
+		ReturnConflicts:          totals[tcStatReturnConflict],
+		ReturnFlowMissing:        totals[tcStatReturnFlowMissing],
+		ReturnGenerationMismatch: totals[tcStatReturnGenerationMismatch],
+		ReturnFragmentMissing:    totals[tcStatReturnFragmentMissing],
+		ReturnFragmentExpired:    totals[tcStatReturnFragmentExpired],
+	}, nil
 }
 
 func (b *TCBackend) Close() error {

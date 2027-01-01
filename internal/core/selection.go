@@ -125,6 +125,7 @@ func (b *TCBackend) selectionsLocked() BackendSelections {
 		s.Activate(backend, "object_load")
 		states["self_visibility"] = s
 	}
+	states["tc_stats_batch"] = b.statsBatch.selection()
 	states["assignment_batch"] = b.flowStore.assignment.sweepScratch.lookupSupport.selection()
 	appendPolicySelections(states)
 	return states

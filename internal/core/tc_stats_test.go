@@ -54,6 +54,11 @@ func TestTCStatsSumsPerCPUCounters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read TC stats: %v", err)
 	}
+	backend.statsBatch.mode.Store(mapBatchUnsupported)
+	fallback, err := backend.Stats()
+	if err != nil || fallback != stats {
+		t.Fatalf("per-key read = %+v, %v, want %+v", fallback, err, stats)
+	}
 	want := uint64(2)
 	if len(perCPU) > 1 {
 		want = 5
@@ -71,5 +76,21 @@ func TestTCStatsSumsPerCPUCounters(t *testing.T) {
 	if stats.SocketLookupFailures != 0 || stats.AssignmentUpdateFailures != 0 ||
 		stats.SharedFragmentPasses != 0 {
 		t.Fatalf("unexpected counters: %+v", stats)
+	}
+}
+
+func BenchmarkTCStats(b *testing.B) {
+	requireEBPFIntegration(b, "benchmark TC stats")
+	m, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{Type: CiliumEBPF.PerCPUArray, KeySize: 4, ValueSize: 8, MaxEntries: tcStatCount})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = m.Close() })
+	backend := &TCBackend{runtime: &tcRuntime{maps: map[string]*CiliumEBPF.Map{"tc_stats": m}}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := backend.Stats(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

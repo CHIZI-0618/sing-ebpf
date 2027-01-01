@@ -554,13 +554,5 @@ func (b *SharedPacketRewriteBackend) sharedStat(index uint32) (uint64, error) {
 	if statsMap == nil {
 		return 0, errBackendClosed
 	}
-	var perCPU []uint64
-	if err := statsMap.Lookup(&index, &perCPU); err != nil {
-		return 0, err
-	}
-	var total uint64
-	for _, value := range perCPU {
-		total += value
-	}
-	return total, nil
+	return readPerCPUCounter(statsMap, index)
 }

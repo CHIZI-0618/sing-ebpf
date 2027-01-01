@@ -367,15 +367,7 @@ func (b *CgroupBackend) UDPReleaseStat(stat CgroupUDPStat) (uint64, error) {
 		return 0, unix.EOPNOTSUPP
 	}
 	index := uint32(stat)
-	var perCPU []uint64
-	if err := statsMap.Lookup(&index, &perCPU); err != nil {
-		return 0, err
-	}
-	var total uint64
-	for _, value := range perCPU {
-		total += value
-	}
-	return total, nil
+	return readPerCPUCounter(statsMap, index)
 }
 
 // ReadUDPRelease blocks until the cgroup socket-release hook reports a UDP

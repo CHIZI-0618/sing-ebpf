@@ -49,6 +49,12 @@ change may still be present in the mirror until they retire.
 Do not infer the selected path from a kernel version or configured
 priority. Snapshots copy state rather than reprobe or enumerate packet state.
 
+`tc_stats_batch` records how the current TC backend reads its per-CPU
+counter array. A complete, ordered batch yields the counters in one system
+call. Kernels that reject the operation or return incomplete or unordered
+results use per-key lookups. Both paths sum all possible CPUs. Concurrent
+increments can occur during collection.
+
 ## Self-bypass
 
 Report dimensions separately:
@@ -113,6 +119,11 @@ inbound ownership proof and can include another process. Its unknown semantic
 classification must not be attributed to a particular inbound.
 
 ## Maintenance and recovery
+
+TC and shared rewrite use independent scan schedules on one worker. TC wakes
+leave the shared release queue alone. The first release arms a deadline.
+Later releases cannot postpone it. A worker starting with pending releases
+checks the queue before waiting. The watchdog still covers kernel-only flows.
 
 Activity, release deadlines and pressure wake bounded jobs. Partial scans
 continue after a short delay; errors back off. A low-frequency watchdog remains

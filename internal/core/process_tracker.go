@@ -434,23 +434,12 @@ func (t *ProcessTracker) Stats() (ProcessTrackerStats, error) {
 	if t.stats == nil {
 		return ProcessTrackerStats{}, errBackendClosed
 	}
-	read := func(index uint32) (uint64, error) {
-		var perCPU []uint64
-		if err := t.stats.Lookup(&index, &perCPU); err != nil {
-			return 0, err
-		}
-		var total uint64
-		for _, value := range perCPU {
-			total += value
-		}
-		return total, nil
-	}
 	var stats ProcessTrackerStats
 	var err error
-	if stats.OwnerUpdateFailures, err = read(processTrackerStatOwnerUpdateFailure); err != nil {
+	if stats.OwnerUpdateFailures, err = readPerCPUCounter(t.stats, processTrackerStatOwnerUpdateFailure); err != nil {
 		return ProcessTrackerStats{}, err
 	}
-	if stats.MetadataUpdateFailures, err = read(processTrackerStatMetadataUpdateFailure); err != nil {
+	if stats.MetadataUpdateFailures, err = readPerCPUCounter(t.stats, processTrackerStatMetadataUpdateFailure); err != nil {
 		return ProcessTrackerStats{}, err
 	}
 	return stats, nil
