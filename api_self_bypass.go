@@ -36,10 +36,6 @@ func (b *SelfBypass) AttachCgroup(config SelfBypassCgroupConfig) error {
 	return core.UnwrapSelfBypass(b).AttachCgroup(config)
 }
 
-func (b *SelfBypass) CgroupAttached() bool {
-	return b != nil && core.UnwrapSelfBypass(b).CgroupAttached()
-}
-
 func (b *SelfBypass) NeedsUserspaceRegistration() bool {
 	return b != nil && core.UnwrapSelfBypass(b).NeedsUserspaceRegistration()
 }

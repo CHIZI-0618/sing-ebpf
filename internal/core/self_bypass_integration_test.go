@@ -164,8 +164,9 @@ func TestSelfBypassCgroupRecordsOnlyOwnerProcess(t *testing.T) {
 	}
 	defer bypass.Close()
 	attachErr := bypass.AttachCgroup(SelfBypassCgroupConfig{EnableTCP: true, EnableUDP: true, EnableIPv6: true})
-	if !bypass.CgroupAttached() {
-		t.Fatalf("self-bypass hooks were not attached to the exclusive cgroup (mode %s): %v", bypass.Mode(), attachErr)
+	state := bypass.Diagnostics()
+	if state.DecisionBackend != selfBypassDecisionCgroupTGID || state.AttachmentBackend == "none" {
+		t.Fatalf("self-bypass hooks were not attached to the exclusive cgroup (%+v): %v", state, attachErr)
 	}
 
 	ownCookie, ownFD, err := selfBypassTestSocket(true)
@@ -174,13 +175,13 @@ func TestSelfBypassCgroupRecordsOnlyOwnerProcess(t *testing.T) {
 	}
 	defer unix.Close(ownFD)
 	if !selfBypassMetadataPresent(t, bypass, ownCookie) {
-		t.Fatalf("socket of the owner process was not recorded (mode %s)", bypass.Mode())
+		t.Fatalf("socket of the owner process was not recorded (producer %s)", state.ProducerBackend)
 	}
 
 	helper := startSelfBypassTestHelper(t)
 	for _, connect := range []bool{false, true} {
 		if cookie := helper.cookie(t, connect); selfBypassMetadataPresent(t, bypass, cookie) {
-			t.Fatalf("socket of a child process in the owner cgroup was recorded (mode %s, connect %v)", bypass.Mode(), connect)
+			t.Fatalf("socket of a child process in the owner cgroup was recorded (producer %s, connect %v)", state.ProducerBackend, connect)
 		}
 	}
 }
@@ -245,10 +246,12 @@ func TestSelfBypassFallsBackWhenHooksRecordNothing(t *testing.T) {
 	}
 	defer bypass.Close()
 	attachErr := bypass.AttachCgroup(SelfBypassCgroupConfig{EnableTCP: true, EnableUDP: true})
-	// A successful release-only fallback returns no error, like any other
-	// unavailable metadata path; the effective mode is the diagnostic.
-	if mode := bypass.Mode(); bypass.CgroupAttached() || (mode != SelfBypassUserspaceRelease && mode != SelfBypassUserspace) {
-		t.Fatalf("hooks that mark nothing were kept (mode %s): %v", mode, attachErr)
+	// A release-only hook may remain, but the owner still registers and
+	// unregisters cookies when no working metadata producer attached.
+	state := bypass.Diagnostics()
+	if state.DecisionBackend != selfBypassDecisionUserspace || state.ProducerBackend != selfBypassProducerUserspace ||
+		!bypass.NeedsUserspaceRegistration() || !bypass.NeedsUserspaceUnregister() {
+		t.Fatalf("unusable metadata producer retained (%+v): %v", state, attachErr)
 	}
 	cookie, fd, err := selfBypassTestSocket(true)
 	if err != nil {

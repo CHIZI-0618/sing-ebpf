@@ -108,23 +108,6 @@ const (
 	SelfBypassDirectTGID
 )
 
-func (m SelfBypassMode) String() string {
-	switch m {
-	case SelfBypassCgroupSocket:
-		return "cgroup_socket_cookie"
-	case SelfBypassCgroupSocketAddr:
-		return "cgroup_socket_addr"
-	case SelfBypassCgroupSocketAddrRelease:
-		return "cgroup_socket_addr_release"
-	case SelfBypassUserspaceRelease:
-		return "userspace_socket_cookie_release"
-	case SelfBypassDirectTGID:
-		return "direct_tgid"
-	default:
-		return "userspace_socket_cookie"
-	}
-}
-
 // SelfBypassDiagnostics describes the independently selected ownership and
 // cleanup paths.
 type SelfBypassDiagnostics struct {
@@ -248,21 +231,6 @@ var (
 	}
 )
 
-// CleanupMode reports how entries in the self-bypass map are removed.
-// UserspaceRelease deliberately reports userspace_unregister as well: its
-// release hook is only a fallback, while the owner that registered the socket
-// remains responsible for deleting it before close.
-func (m SelfBypassMode) CleanupMode() string {
-	switch m {
-	case SelfBypassCgroupSocket, SelfBypassCgroupSocketAddrRelease:
-		return "socket_release"
-	case SelfBypassDirectTGID:
-		return "none"
-	default:
-		return "userspace_unregister"
-	}
-}
-
 func NewSelfBypass() (*SelfBypass, error) {
 	return NewSelfBypassWithCapacity(selfBypassSocketCapacity)
 }
@@ -367,22 +335,6 @@ func (b *SelfBypass) NeedsUserspaceUnregister() bool {
 	}
 	state := b.lifecycle.Load()
 	return state == 0 || state&selfBypassLifecycleUnregister != 0
-}
-
-func (b *SelfBypass) CgroupAttached() bool {
-	if b == nil {
-		return false
-	}
-	mode := SelfBypassMode(b.mode.Load())
-	return mode == SelfBypassCgroupSocket || mode == SelfBypassCgroupSocketAddr ||
-		mode == SelfBypassCgroupSocketAddrRelease || mode == SelfBypassDirectTGID
-}
-
-func (b *SelfBypass) Mode() SelfBypassMode {
-	if b == nil {
-		return SelfBypassUserspace
-	}
-	return SelfBypassMode(b.mode.Load())
 }
 
 func (b *SelfBypass) DirectCgroupTGID() uint32 {

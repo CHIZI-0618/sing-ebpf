@@ -312,35 +312,6 @@ func TestSelfBypassSocketAddrHooks(t *testing.T) {
 	}
 }
 
-func TestSelfBypassModes(t *testing.T) {
-	tests := []struct {
-		mode         SelfBypassMode
-		name         string
-		cleanup      string
-		cgroupAttach bool
-	}{
-		{SelfBypassUserspace, "userspace_socket_cookie", "userspace_unregister", false},
-		{SelfBypassCgroupSocket, "cgroup_socket_cookie", "socket_release", true},
-		{SelfBypassCgroupSocketAddr, "cgroup_socket_addr", "userspace_unregister", true},
-		{SelfBypassCgroupSocketAddrRelease, "cgroup_socket_addr_release", "socket_release", true},
-		{SelfBypassUserspaceRelease, "userspace_socket_cookie_release", "userspace_unregister", false},
-		{SelfBypassDirectTGID, "direct_tgid", "none", true},
-	}
-	for _, test := range tests {
-		if test.mode.String() != test.name {
-			t.Fatalf("mode %d string = %q, want %q", test.mode, test.mode.String(), test.name)
-		}
-		if test.mode.CleanupMode() != test.cleanup {
-			t.Fatalf("mode %s cleanup = %q, want %q", test.name, test.mode.CleanupMode(), test.cleanup)
-		}
-		bypass := &SelfBypass{}
-		bypass.mode.Store(uint32(test.mode))
-		if bypass.CgroupAttached() != test.cgroupAttach {
-			t.Fatalf("mode %s cgroup attached = %v, want %v", test.name, bypass.CgroupAttached(), test.cgroupAttach)
-		}
-	}
-}
-
 func TestSelfBypassLifecycleDimensions(t *testing.T) {
 	bypass := &SelfBypass{}
 	if !bypass.NeedsUserspaceRegistration() || !bypass.NeedsUserspaceUnregister() {
@@ -366,6 +337,7 @@ func TestSelfBypassResolvedPathsKeepLifecycleDimensionsTogether(t *testing.T) {
 		unregister bool
 	}{
 		{"userspace", selfBypassUserspacePath, true, true},
+		{"userspace with release hook", selfBypassUserspaceReleasePath, true, true},
 		{"cgroup socket", selfBypassCgroupSocketPath, false, false},
 		{"cgroup address", selfBypassCgroupAddressPath, true, true},
 		{"cgroup address release", selfBypassCgroupAddressReleasePath, false, false},
