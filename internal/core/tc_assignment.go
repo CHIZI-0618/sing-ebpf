@@ -184,6 +184,9 @@ func makeTCAssignKey(protocol uint8, source, destination netip.AddrPort, interfa
 // If pinning fails the caller closes the connection. Restoring consumed setup
 // metadata could overwrite a newer SYN.
 func (b *TCBackend) AcceptTCP(source, destination netip.AddrPort) (TCAssignment, TCReturnHandle, error) {
+	if b == nil {
+		return TCAssignment{}, TCReturnHandle{}, errBackendClosed
+	}
 	key, err := makeTCAssignKey(ProtocolTCP, source, destination, 0)
 	if err != nil {
 		return TCAssignment{}, TCReturnHandle{}, err
@@ -206,6 +209,9 @@ func (b *TCBackend) AcceptTCP(source, destination netip.AddrPort) (TCAssignment,
 var ErrTCReturnRoute = errors.New("retain TC TCP return route")
 
 func (b *TCBackend) LookupUDPAssignment(source, destination netip.AddrPort, interfaceIndex uint32) (TCAssignment, error) {
+	if b == nil {
+		return TCAssignment{}, errBackendClosed
+	}
 	key, err := makeTCAssignKey(ProtocolUDP, source, destination, interfaceIndex)
 	if err != nil {
 		return TCAssignment{}, err
@@ -280,6 +286,9 @@ func (b *TCBackend) lookupUnsettledAssignment(key tcAssignKey, assignment *TCAss
 // it is marked released and maintenance reclaims it after a quiet grace,
 // unless a new packet of the tuple republishes it first.
 func (b *TCBackend) ReleaseUDPAssignmentIfMatch(source, destination netip.AddrPort, interfaceIndex uint32, expected TCAssignment) (bool, error) {
+	if b == nil {
+		return false, errBackendClosed
+	}
 	key, err := makeTCAssignKey(ProtocolUDP, source, destination, interfaceIndex)
 	if err != nil {
 		return false, err

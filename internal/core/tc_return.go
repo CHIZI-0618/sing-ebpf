@@ -91,6 +91,9 @@ func (b *TCBackend) retainReturnRouteLocked(key tcAssignKey, value tcReturnValue
 }
 
 func (b *TCBackend) AcquireUDPReturnRoute(source, destination netip.AddrPort, networkGeneration uint32) (TCReturnHandle, error) {
+	if b == nil {
+		return TCReturnHandle{}, errBackendClosed
+	}
 	key, err := makeTCAssignKey(ProtocolUDP, destination, source, 0)
 	if err != nil {
 		return TCReturnHandle{}, err
