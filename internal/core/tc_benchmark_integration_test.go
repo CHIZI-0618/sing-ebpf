@@ -85,7 +85,7 @@ func benchmarkTCIngress(b *testing.B, shared bool, workload string, prefixes int
 	program := backend.runtime.programs[index]
 	proto := packet[23]
 	key, _ := makeTCAssignKey(proto, src, dst, 0)
-	reverse, _ := makeTCAssignKey(proto, dst, src, 0)
+	reverse, _ := makeTCAssignKey(proto, dst, src, backend.control.NetworkGeneration)
 	if workload == "contended" {
 		if err := backend.runtime.maps["tc_assignment_claim"].Put(key, tcAssignmentClaim{State: tcAssignmentClaimRetire}); err != nil {
 			b.Fatal(err)

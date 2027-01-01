@@ -105,6 +105,9 @@ func (b *TCBackend) AcquireReturnRoute(protocol uint8, source, destination netip
 	}
 	b.flowStore.returns.access.Lock()
 	defer b.flowStore.returns.access.Unlock()
+	// Return tuples reuse the interface slot for the network incarnation.
+	// This matches prepare_isolated and isolated_return in tc_isolation.h.
+	key.InterfaceIndex = b.control.NetworkGeneration
 	var value tcReturnValue
 	if err = lookupMap(b.runtime.maps["tc_return"].FD(), unsafe.Pointer(&key), unsafe.Pointer(&value)); err != nil {
 		return TCReturnHandle{}, err
@@ -143,7 +146,7 @@ func (b *TCBackend) AcquireReplyRoute(original TCReturnHandle, source netip.Addr
 	if ref.key.Family == unix.AF_INET {
 		client = netip.AddrFrom4([4]byte(ref.key.DestinationAddress[:4]))
 	}
-	key, err := makeTCAssignKey(ProtocolUDP, source, netip.AddrPortFrom(client, ref.key.DestinationPort), 0)
+	key, err := makeTCAssignKey(ProtocolUDP, source, netip.AddrPortFrom(client, ref.key.DestinationPort), b.control.NetworkGeneration)
 	if err != nil {
 		return TCReturnHandle{}, err
 	}
@@ -169,6 +172,9 @@ func (b *TCBackend) AcquireReplyRoute(original TCReturnHandle, source netip.Addr
 	var current tcReturnValue
 	if err = lookupMap(returnMap.FD(), unsafe.Pointer(&key), unsafe.Pointer(&current)); err != nil {
 		return TCReturnHandle{}, err
+	}
+	if current.NetworkGeneration&networkGenerationMask != b.control.NetworkGeneration {
+		return TCReturnHandle{}, unix.ENOENT
 	}
 	if current.NetworkGeneration&tcReturnRetiring != 0 {
 		return TCReturnHandle{}, E.New("TC reply route is retiring")
@@ -274,7 +280,7 @@ func (b *TCBackend) sweepReturnRoutesLocked(maxIdle, grace time.Duration, budget
 	}
 	var candidates []candidate
 	scan, err := b.flowStore.returns.sweepScratch.scan(returnMap, b.flowStore.assignment.capacity, budget, func(key tcAssignKey, value tcReturnValue) {
-		if value.NetworkGeneration&0x7fffffff != b.control.NetworkGeneration ||
+		if value.NetworkGeneration&networkGenerationMask != b.control.NetworkGeneration ||
 			(value.LastSeenNS != 0 && value.LastSeenNS <= staleBefore) {
 			candidates = append(candidates, candidate{key, value})
 		}

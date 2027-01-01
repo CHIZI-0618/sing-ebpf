@@ -180,3 +180,79 @@ func testTCReleasedReturnRouteReclaim(t *testing.T, mode int32) {
 	}
 	pinned.Release()
 }
+
+// A handover can reuse both endpoints, the device and both MACs. Neither
+// a late close nor a competing publisher may transfer the old alias.
+func TestTCReplyRouteHandover(t *testing.T) {
+	requireEBPFIntegration(t, "verify UDP alias ownership across networks")
+	for _, address := range []string{"192.0.2.2:41000", "[2001:db8::2]:41000"} {
+		t.Run(address, func(t *testing.T) {
+			b := newTestAssignmentBackend(t)
+			b.flowStore.assignment.capacity = 64
+			m := b.runtime.maps["tc_return"]
+			client := netip.MustParseAddrPort(address)
+			dst := netip.AddrPortFrom(client.Addr().Next(), 53)
+			alias := netip.AddrPortFrom(dst.Addr().Next(), 53)
+			publish := func(network uint32) TCReturnHandle {
+				t.Helper()
+				b.control.NetworkGeneration = network
+				key, _ := makeTCAssignKey(ProtocolUDP, dst, client, network)
+				value := tcReturnValue{Generation: 42, InterfaceIndex: 7, NetworkGeneration: network, LastSeenNS: monotonicNowNS()}
+				if err := m.Put(key, value); err != nil {
+					t.Fatal(err)
+				}
+				h, err := b.AcquireReturnRoute(ProtocolUDP, client, dst)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return h
+			}
+			first := publish(1)
+			old, err := b.AcquireReplyRoute(first, alias)
+			if err != nil {
+				t.Fatal(err)
+			}
+			second := publish(2)
+			defer second.Release()
+			if h, err := b.AcquireReplyRoute(first, alias); !errors.Is(err, unix.ENOENT) || h.IsValid() {
+				t.Fatalf("old parent reused: %v", err)
+			}
+			current, err := b.AcquireReplyRoute(second, alias)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer current.Release()
+			first.Release()
+			old.Release()
+			var result TCFlowSweepResult
+			if err = b.sweepReturnRoutesLocked(time.Minute, tcReleasedReturnGrace, 64, &result); err != nil || result.ReturnRemoved != 2 {
+				t.Fatalf("old network cleanup: %+v, %v", result, err)
+			}
+			again, err := b.AcquireReplyRoute(second, alias)
+			if err != nil || again != current || again == old {
+				t.Fatalf("alias changed after delayed release: %v", err)
+			}
+			again.Release()
+			// Even a malformed existing value at the current key must not
+			// be retained or overwritten by the EEXIST path.
+			other := netip.AddrPortFrom(dst.Addr(), 5353)
+			key, _ := makeTCAssignKey(ProtocolUDP, other, client, 2)
+			for _, v := range []tcReturnValue{
+				{Generation: 1, NetworkGeneration: 1, InterfaceIndex: 7},
+				{Generation: 2, NetworkGeneration: 2 | tcReturnRetiring, InterfaceIndex: 7},
+				{Generation: 3, NetworkGeneration: 2, InterfaceIndex: 8},
+			} {
+				if err := m.Put(key, v); err != nil {
+					t.Fatal(err)
+				}
+				if h, err := b.AcquireReplyRoute(second, other); err == nil || h.IsValid() {
+					t.Fatalf("retained conflicting route %+v", v)
+				}
+				var after tcReturnValue
+				if err := m.Lookup(key, &after); err != nil || after != v {
+					t.Fatalf("replaced competing publisher %+v: %v", after, err)
+				}
+			}
+		})
+	}
+}

@@ -282,7 +282,12 @@ generation recheck leaves alone. Steady UDP packets consult the claim map only
 when they refresh the activity stamp, at most once per second per flow.
 
 Consumers retain generation-bearing return handles for live sessions and UDP
-reply aliases. Maintenance skips referenced records and reclaims idle orphans.
+reply aliases. Return keys use the interface slot for the network generation.
+The actual interface stays in the value. After a handover the same tuple can
+publish a new route while the old generation drains, even on kernels without
+atomic map consumption. Both entries count toward the same capacity until
+the old route is reclaimed. Fragment keys still use the fragment ID.
+Maintenance skips referenced records and reclaims idle orphans.
 Releasing the last handle retains an activity grace for FIN/ACK and in-flight
 replies. Full capacity rejects new admission instead of evicting live routes.
 Publication failures, competing owners and missing routes have separate counters.

@@ -467,6 +467,7 @@ func TestTCIsolatedReturnFailureClassificationIntegration(t *testing.T) {
 			}
 			switch reason {
 			case "generation_mismatch":
+				key.InterfaceIndex = backend.control.NetworkGeneration
 				if err = backend.runtime.maps["tc_return"].Put(key, tcReturnValue{NetworkGeneration: backend.control.NetworkGeneration + 1}); err != nil {
 					t.Fatal(err)
 				}

@@ -74,7 +74,7 @@ func TestTCPAssignmentSYNConsumeIntegration(t *testing.T) {
 				} else if _, err = backend.LookupAssignment(ProtocolTCP, source, destination, 0, false); !errors.Is(err, ErrTCAssignmentNotFound) {
 					t.Fatalf("ACK recreated assignment: %v", err)
 				}
-				reverse, err := makeTCAssignKey(ProtocolTCP, destination, source, 0)
+				reverse, err := makeTCAssignKey(ProtocolTCP, destination, source, backend.control.NetworkGeneration)
 				if err != nil {
 					t.Fatal(err)
 				}

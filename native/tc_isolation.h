@@ -132,13 +132,13 @@ NOINLINE int prepare_isolated(struct __sk_buff *skb, const struct sb_tc_control 
     }
     struct sb_tc_assign_key reverse;
     reverse_flow(&reverse, flow);
+    // Return keys have no input interface. Scope them to the network so
+    // old packets and reply aliases cannot replace a new network's route.
+    reverse.interface_index = value.network_generation;
     struct sb_tc_return_value *existing = map_lookup(&tc_return, &reverse);
-    // A handover leaves old routes for bounded userspace reclamation, and
-    // maintenance fences an unreferenced idle route as retiring before it
-    // deletes it. A packet that finds either publishes a new incarnation: its
-    // generation differs, so the reclaimer's recheck leaves it alone. Never
-    // overwrite a live route of the current network generation blindly.
-    if (existing != 0 && existing->network_generation != value.network_generation) {
+    // Republish a route fenced by idle maintenance. Its new generation
+    // prevents the retiring consumer from deleting the replacement.
+    if (existing != 0 && (existing->network_generation & SB_TC_RETURN_RETIRING) != 0U) {
         if (map_update(&tc_return, &reverse, &value, BPF_ANY) != 0)
             existing = 0;
         else
@@ -389,6 +389,7 @@ INLINE int isolated_return(struct __sk_buff *skb, bool reserve_headroom) {
             return TC_ACT_SHOT;
         }
     } else {
+        flow.interface_index = control->network_generation & SB_TC_RETURN_NETWORK_MASK;
         entry = map_lookup(&tc_return, &flow);
         if (entry == 0) {
             increment_stat(SB_TC_STAT_RETURN_FLOW_MISSING);
