@@ -2,9 +2,9 @@
 
 This reference describes the sing-box adapter maintained in the companion
 repository. It is consumer-specific guidance, not an additional dependency or
-configuration API in sing-ebpf. File paths below are relative to sing-box unless
-noted. User options are documented in the
-[eBPF inbound guide](https://github.com/CHIZI-0618/sing-box/blob/ebpf-inbound/docs/configuration/inbound/ebpf.md).
+configuration API in sing-ebpf. Bare adapter filenames are relative to `protocol/ebpf/` in sing-box.
+Paths beginning with a directory name start at the sing-box root. User options are documented in the
+[eBPF inbound guide](https://github.com/CHIZI-0618/sing-box.sagernet.org/blob/main/content/docs/configuration/inbound/ebpf.mdx).
 
 ## Ownership
 
@@ -72,14 +72,16 @@ External fragment interception is a separate design described in
 
 ## Diagnostics
 
-`adapter/ebpf.go` defines the application diagnostic values once. This package
-collects and renders those values; `daemon/started_service_ebpf.go` encodes them
-for the API. The daemon and dashboard use the same protobuf schema. The source is
-`daemon/started_service.proto`; consumer schema version 37 is declared in
-`adapter/ebpf.go`.
+The current wire contract is **schema 40**. Check the producer and both
+consumers together when changing it.
 
-Schema 37 adds owner-provided `selections`, per-attachment selection evidence,
-map `metadata`, and separate recovery loss and scan outcomes. `requested` and
+| Component | Source of truth | Compatibility check |
+| --- | --- | --- |
+| sing-box | `adapter/ebpf.go`, `daemon/started_service.proto` (RPC), `daemon/ebpf_diagnostics.proto` (messages) | `daemon/started_service_ebpf.go` maps snapshots to protobuf. `cmd/sing-box/cmd_api_ebpf.go` emits protobuf JSON including zero values. |
+| Dashboard | `src/api/ebpf.ts`, vendored eBPF descriptors | Run `pnpm exec python3 scripts/check-ebpf.py ../sing-box`. Use `pnpm generate:dev` to sync the diagnostics file. Edit a changed RPC explicitly, preserving unrelated services. |
+| inbound-bench | `internal/subject/singbox/diagnostics.go` and its test fixtures | Run `./scripts/check-ebpf-contract.sh ../sing-box`. Review fixture changes from `--update` before accepting a new schema. |
+
+`requested` and
 `probed` describe a candidate; only `verified` with a nonempty `selected`
 identifies a working backend. An object load does not prove that an optional
 SK_LOOKUP attachment succeeded. Removed protobuf field numbers are reserved.
@@ -98,11 +100,12 @@ Map metadata supplies purpose, lifecycle, observability and pressure thresholds.
 pressure classification instead of calculating health from occupancy alone.
 Recovery reports kernel event drops, userspace queue overflows, pending-deadline
 overflows, reader failures and sweep outcomes independently.
-`recovery.cgroupRingbufDropsKnown` distinguishes an actual watchdog sample from
-an unavailable counter; diagnostics reuse that cached sample without reading
-the map again.
+While the release observer is active, `diagnostics_snapshot.go` samples
+kernel ring loss directly for each request. A failed read makes
+`recovery.cgroupRingbufDropsKnown` false. Never substitute the scheduler's
+cached watchdog sample (`KernelEventDropsKnown`) for this reading.
 
-Schema 40 adds cgroup reclaim backend and reconciliation interval, cumulative
+The report includes cgroup reclaim backend and reconciliation interval, cumulative
 process namespace checks, socket dump attempts, collected cookies and elapsed
 namespace/dump time. These are cached maintenance counters, not disk I/O or
 packet latency measurements. Netlink destroy loss incidents, queue overflows
@@ -114,20 +117,39 @@ The release-ring path takes priority and does not open another observer. See
 the [measurement report](../design/udp-reclaim-measurements.md) for costs and
 remaining coverage limits.
 
-UDP NAT admission is byte-based: each session is limited to 208 KiB and the
-service as a whole to 32 MiB. Diagnostics expose current and maximum queued
-bytes; the legacy packet-depth fields remain for wire compatibility and are not
-used as an admission limit.
+UDP NAT admission has hard limits of 208 KiB per session and 32 MiB per
+service. `queueByteCapacity` reports the current backlog admission threshold
+per service, summed across independent services. Memory pressure reduces
+it from 32 MiB to 16 MiB at warning and zero at critical. This limits appends
+to nonempty queues. An empty queue may accept one packet within both hard
+limits. Existing bytes remain readable, even above the new threshold.
+`queueDepth` is a count, and legacy `queueCapacity` is zero. Compare
+`queueDrops` across samples from the same instance.
 
 Lightweight snapshots must not enumerate maps. Deep inspection is cancellable,
 uses owned resource IDs and reports collection failures separately from empty
 state. Keep packet-path diagnostics free of scans and logs.
 
-Socket registration and close wrappers use sing-ebpf's `SocketRegistry` and
-lifecycle helpers. The library owns cookies and BPF operations; sing-box keeps
-parallel-dial rollback, lazy/TFO behavior, external listener ownership and route
-policy. Recovery uses the library's bounded scheduler and shared maintenance
-primitives. Do not add a second timer loop or socket wrapper in this package.
+## Borrowed sockets and packet readers
+
+| Acquisition | Ownership and failure handling |
+| --- | --- |
+| Bound listener | Publish with `RegisterListener` or `RegisterPacketConnCleanup` only after bind. Capture the exact token and share its idempotent cleanup with the final transport via `WrapPacketConnCleanup`. Unregister before closing the FD. |
+| Outbound dial | Register before connect. Roll back failed attempts. Retain the winning socket through parallel and lazy/TFO paths. Preserve half-close, raw access where available and batch I/O. |
+| External `OpenUDP` | `common/dialer/ebpf_self_bypass_linux.go` rolls failed attempts back before interface retry. Success transfers socket lifetime to the external transport without a synchronous close callback. Cleanup depends on the selected backend. Bounded map-full reclaim is a last resort. |
+| Reply socket | `udp_reply_socket_pool.go` uses `runtime.DeadlinePool` leases independently of NAT deadlines. Release each lease, quiesce users, then stop the sweeper and close the pool. |
+
+The network manager owns unclaimed self-bypass state. The inbound assumes
+cleanup after claiming it. A borrowed listener never closes the registry.
+See `TestOpenUDPRollsBackFailedBind` and `TestPacketCleanupUsesRegistrationToken`
+in the respective repositories.
+
+`protocol/dns/packet_session.go` reuses a connection's idle timeout only
+when that same connection supports cancellable reads and a suitable timeout.
+Keep one reader, let writers update activity, and retain the waiter/canceler
+fallback. Unwrapping to find a reader could skip accounting or cancellation.
+`common/udpio` owns OOB batching. Keep per-packet destination metadata and
+buffer ownership through the first queued datagram, sniffing and replies.
 
 ## Verification
 
@@ -136,11 +158,19 @@ session handover, cleanup and recovery. Also test daemon/dialer builds without
 the tag and cross-build Android. For runtime changes, run sing-ebpf's privileged
 integration tests and retain Android device coverage for vendor-specific hooks.
 
+With a sibling checkout of each consumer, start with these unprivileged
+checks from the sing-box root:
+
+```sh
+GOWORK=off go test -tags with_ebpf ./protocol/ebpf ./protocol/dns ./common/dialer ./common/listener ./common/udpio ./daemon
+GOWORK=off go test ./common/dialer ./daemon
+```
+
 After changing the protobuf schema, regenerate Go and dashboard bindings, then
 run dashboard tests, type checks, lint and its production build. Generated BPF
 objects need regeneration only when their native sources or build inputs change.
 
-### Encoding and observations
+## Encoding and observations
 
 The API schema itself declares camelCase protobuf field names. The CLI uses
 protobuf JSON with `UseProtoNames`, so `sing-box api ebpf` still emits
@@ -163,7 +193,7 @@ assignment matches the cached generation. Do not claim that it eliminates
 per-datagram kernel lookup. Keep batch traversal for maintenance distinct from
 packet delivery lookup.
 
-### Application policy
+## Application policy
 
 Configuration defaults, DNS port actions, package-to-UID resolution, private
 prefixes and force-intercept decisions belong to `protocol/ebpf`. Generic
@@ -178,3 +208,14 @@ certify its policy. FakeIP force entries may be omitted only when the adapter
 proves them redundant; that optimization must not move application meaning into
 the library.
 
+
+`android_uid.go` delegates package expansion and Android user exclusions to
+sing-tun at startup. User selection constrains the UID space. It does not
+add every UID in a selected user to an explicit package allow-list.
+Shared UIDs are indistinguishable. Preserve the warning for missing packages.
+
+`pre_match.go` uses `route/rule/static_packet.go` to compile an ordered
+prefix. Stop at unresolved predicates or order conflicts. The inbound owns
+port 53. Only TC may drop selected packets. A bypass without an outbound
+that reaches ordinary routing is skipped. Test source exclusions, mixed
+rule sets, capacity, and rule order with `pre_match_test.go`.

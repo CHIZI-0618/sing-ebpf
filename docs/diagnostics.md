@@ -155,6 +155,19 @@ Historical loss does not establish a current recovery failure. Pressure clears
 only after completed scans remain below the exit watermark for the required
 stable rounds.
 
+## Reading a snapshot
+
+| Evidence | Interpretation |
+| --- | --- |
+| No verified selection | Mechanism not established |
+| No deep collection | Occupancy not sampled |
+| Failed read, even with an older value | Current measurement unavailable |
+| Successful read of zero | Observed zero for that source and instant |
+
+The watchdog and a consumer request may sample at different instants.
+See [sing-box sampling](integrations/sing-box.md#diagnostics) for the
+API field that accompanies the on-demand loss counter.
+
 ## Measurement rules
 
 Compare counter deltas only over a known interval and unchanged owner/source
