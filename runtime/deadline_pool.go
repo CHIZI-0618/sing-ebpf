@@ -32,10 +32,9 @@ type DeadlinePoolSnapshot struct {
 	CapacityRejected int64
 }
 
-// DeadlinePool is a capacity-bounded, sharded resource pool. Acquire returns
-// a lease that protects its value from idle and pressure eviction until
-// Release. Reset and Close are deliberate whole-pool lifecycle events and may
-// close values with outstanding leases.
+// DeadlinePool is a capacity-bounded, sharded resource pool. Use protects a
+// value from idle and pressure eviction for the duration of its callback.
+// Reset and Close may close values still in use.
 type DeadlinePool[K comparable, V any] struct {
 	config       DeadlinePoolConfig[K, V]
 	shards       []deadlinePoolShard[K, V]
@@ -92,35 +91,8 @@ func (h *deadlinePoolHeap[K, V]) Pop() any {
 	return entry
 }
 
-type DeadlinePoolLease[V any] struct {
-	value   V
-	entry   interface{ release() }
-	release sync.Once
-}
-
-type deadlinePoolRelease[K comparable, V any] struct {
-	entry *deadlinePoolEntry[K, V]
-}
-
-func (r deadlinePoolRelease[K, V]) release() {
-	r.entry.inUse.Add(-1)
-}
-
-// Value returns the borrowed value. Finish using it before Release, Reset or Close.
-func (l *DeadlinePoolLease[V]) Value() V {
-	return l.value
-}
-
-// Release ends the lease once. It is safe to call again.
-func (l *DeadlinePoolLease[V]) Release() {
-	if l == nil {
-		return
-	}
-	l.release.Do(l.entry.release)
-}
-
 // NewDeadlinePool creates a bounded pool without starting a sweeper. Capacity
-// and IdleTimeout must be positive. Callbacks must not reenter the pool.
+// and IdleTimeout must be positive. Create and Close callbacks must not reenter the pool.
 func NewDeadlinePool[K comparable, V any](config DeadlinePoolConfig[K, V]) *DeadlinePool[K, V] {
 	if config.Capacity <= 0 {
 		panic("deadline pool capacity must be positive")
@@ -151,18 +123,29 @@ func (p *DeadlinePool[K, V]) Snapshot() DeadlinePoolSnapshot {
 	}
 }
 
-// Acquire borrows a value until Release. At capacity it may evict an idle
-// entry or return ErrDeadlinePoolCapacity if all values are in use.
-func (p *DeadlinePool[K, V]) Acquire(key K, create func(K) (V, error)) (*DeadlinePoolLease[V], error) {
+// Use calls use synchronously without holding pool locks. The callback
+// must finish using the value before returning. Only acquisition errors are
+// returned, so callers can handle I/O errors separately from a failed borrow.
+func (p *DeadlinePool[K, V]) Use(key K, create func(K) (V, error), use func(V)) error {
+	entry, err := p.acquire(key, create)
+	if err != nil {
+		return err
+	}
+	defer entry.inUse.Add(-1)
+	use(entry.value)
+	return nil
+}
+
+func (p *DeadlinePool[K, V]) acquire(key K, create func(K) (V, error)) (*deadlinePoolEntry[K, V], error) {
 	if p.closed.Load() {
 		return nil, ErrDeadlinePoolClosed
 	}
 	shard := p.shard(key)
 	shard.access.Lock()
 	if entry := shard.values[key]; entry != nil {
-		lease := acquireDeadlinePoolEntry(entry)
+		entry.borrow()
 		shard.access.Unlock()
-		return lease, nil
+		return entry, nil
 	}
 	shard.access.Unlock()
 
@@ -173,9 +156,9 @@ func (p *DeadlinePool[K, V]) Acquire(key K, create func(K) (V, error)) (*Deadlin
 	}
 	shard.access.Lock()
 	if entry := shard.values[key]; entry != nil {
-		lease := acquireDeadlinePoolEntry(entry)
+		entry.borrow()
 		shard.access.Unlock()
-		return lease, nil
+		return entry, nil
 	}
 	shard.access.Unlock()
 	if p.count.Load() >= p.config.Capacity && !p.evictOldestIdle() {
@@ -208,17 +191,12 @@ func (p *DeadlinePool[K, V]) Acquire(key K, create func(K) (V, error)) (*Deadlin
 	shard.access.Unlock()
 	p.addCount(1)
 	p.requestSweep()
-	return newDeadlinePoolLease(entry), nil
+	return entry, nil
 }
 
-func acquireDeadlinePoolEntry[K comparable, V any](entry *deadlinePoolEntry[K, V]) *DeadlinePoolLease[V] {
+func (entry *deadlinePoolEntry[K, V]) borrow() {
 	entry.lastUsed.Store(time.Now().UnixNano())
 	entry.inUse.Add(1)
-	return newDeadlinePoolLease(entry)
-}
-
-func newDeadlinePoolLease[K comparable, V any](entry *deadlinePoolEntry[K, V]) *DeadlinePoolLease[V] {
-	return &DeadlinePoolLease[V]{value: entry.value, entry: deadlinePoolRelease[K, V]{entry: entry}}
 }
 
 func (p *DeadlinePool[K, V]) shard(key K) *deadlinePoolShard[K, V] {
@@ -409,7 +387,7 @@ func (p *DeadlinePool[K, V]) sweepIdleAt(now time.Time) (time.Time, bool) {
 	return next, !next.IsZero()
 }
 
-// Reset closes all entries, including leased values, and permits reuse.
+// Reset closes all entries, including values in use, and permits reuse.
 // Quiesce borrowers first.
 func (p *DeadlinePool[K, V]) Reset() error {
 	if p == nil || p.closed.Load() {
@@ -419,7 +397,7 @@ func (p *DeadlinePool[K, V]) Reset() error {
 }
 
 // Close rejects new acquisitions and closes all entries without waiting for
-// leases. Stop the sweeper and quiesce borrowers separately.
+// active callbacks. Stop the sweeper and quiesce borrowers separately.
 func (p *DeadlinePool[K, V]) Close() error {
 	if !p.closed.CompareAndSwap(false, true) {
 		return nil

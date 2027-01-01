@@ -25,55 +25,82 @@ func newDeadlinePoolForTest(capacity int64, idle time.Duration) *DeadlinePool[in
 	})
 }
 
+func createDeadlineValue(int) (*deadlinePoolTestValue, error) {
+	return new(deadlinePoolTestValue), nil
+}
+
 func TestDeadlinePoolBoundsAndEvicts(t *testing.T) {
 	pool := newDeadlinePoolForTest(2, time.Minute)
 	defer pool.Close()
-	create := func(int) (*deadlinePoolTestValue, error) { return new(deadlinePoolTestValue), nil }
-	first, err := pool.Acquire(1, create)
-	if err != nil {
+	var first *deadlinePoolTestValue
+	if err := pool.Use(2, createDeadlineValue, func(second *deadlinePoolTestValue) {
+		if err := pool.Use(1, createDeadlineValue, func(value *deadlinePoolTestValue) {
+			first = value
+			if err := pool.Use(3, createDeadlineValue, nil); !errors.Is(err, ErrDeadlinePoolCapacity) {
+				t.Fatalf("in-use capacity error = %v", err)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.Use(3, createDeadlineValue, func(*deadlinePoolTestValue) {}); err != nil {
+			t.Fatal(err)
+		}
+		if !first.closed.Load() || second.closed.Load() {
+			t.Fatal("eviction did not select the only idle entry")
+		}
+	}); err != nil {
 		t.Fatal(err)
 	}
-	second, err := pool.Acquire(2, create)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = pool.Acquire(3, create); !errors.Is(err, ErrDeadlinePoolCapacity) {
-		t.Fatalf("in-use capacity error = %v", err)
-	}
-	first.Release()
-	third, err := pool.Acquire(3, create)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !first.Value().closed.Load() {
-		t.Fatal("oldest idle value was not closed")
-	}
-	second.Release()
-	third.Release()
 	snapshot := pool.Snapshot()
 	if snapshot.Count != 2 || snapshot.Peak != 2 || snapshot.Evicted != 1 || snapshot.CapacityRejected != 1 {
 		t.Fatalf("unexpected snapshot: %+v", snapshot)
 	}
 }
 
-func TestDeadlinePoolLeasePreventsIdleEviction(t *testing.T) {
+func TestDeadlinePoolConcurrentUse(t *testing.T) {
 	pool := newDeadlinePoolForTest(1, time.Millisecond)
 	defer pool.Close()
-	lease, err := pool.Acquire(1, func(int) (*deadlinePoolTestValue, error) { return new(deadlinePoolTestValue), nil })
-	if err != nil {
+	started, finish := make(chan *deadlinePoolTestValue), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- pool.Use(1, createDeadlineValue, func(v *deadlinePoolTestValue) {
+			started <- v
+			<-finish
+		})
+	}()
+	value := <-started
+	err := pool.Use(1, createDeadlineValue, func(v *deadlinePoolTestValue) {
+		if v != value {
+			t.Error("concurrent callers received different values")
+		}
+	})
+	pool.sweepIdleAt(time.Now().Add(time.Second))
+	if err != nil || value.closed.Load() {
+		t.Errorf("in-use value evicted or unavailable: %v", err)
+	}
+	close(finish)
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2 * time.Millisecond)
-	pool.sweepIdleAt(time.Now())
-	if lease.Value().closed.Load() {
-		t.Fatal("leased value was evicted")
+	pool.sweepIdleAt(time.Now().Add(2 * time.Second))
+	if !value.closed.Load() {
+		t.Fatal("idle value not evicted")
 	}
-	lease.Release()
-	lease.Release()
-	time.Sleep(2 * time.Millisecond)
-	pool.sweepIdleAt(time.Now())
-	if !lease.Value().closed.Load() {
-		t.Fatal("released idle value was not evicted")
+}
+
+func TestDeadlinePoolUsePanic(t *testing.T) {
+	pool := newDeadlinePoolForTest(1, time.Minute)
+	defer pool.Close()
+	func() {
+		defer func() {
+			if recover() != "stop" {
+				t.Fatal("unexpected panic result")
+			}
+		}()
+		_ = pool.Use(1, createDeadlineValue, func(*deadlinePoolTestValue) { panic("stop") })
+	}()
+	if err := pool.Use(2, createDeadlineValue, func(*deadlinePoolTestValue) {}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -82,11 +109,11 @@ func TestDeadlinePoolSweeperAndReset(t *testing.T) {
 	defer pool.Close()
 	pool.Start(context.Background())
 	defer pool.Stop()
-	lease, err := pool.Acquire(1, func(int) (*deadlinePoolTestValue, error) { return new(deadlinePoolTestValue), nil })
-	if err != nil {
+	var value *deadlinePoolTestValue
+	save := func(v *deadlinePoolTestValue) { value = v }
+	if err := pool.Use(1, createDeadlineValue, save); err != nil {
 		t.Fatal(err)
 	}
-	lease.Release()
 	deadline := time.NewTimer(time.Second)
 	defer deadline.Stop()
 	for pool.Snapshot().Count != 0 {
@@ -96,15 +123,17 @@ func TestDeadlinePoolSweeperAndReset(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
-	lease, err = pool.Acquire(2, func(int) (*deadlinePoolTestValue, error) { return new(deadlinePoolTestValue), nil })
-	if err != nil {
+	pool.Stop()
+	if !value.closed.Load() || pool.Snapshot().Evicted != 1 {
+		t.Fatal("idle sweep did not close and count the expired entry")
+	}
+	if err := pool.Use(2, createDeadlineValue, save); err != nil {
 		t.Fatal(err)
 	}
-	lease.Release()
-	if err = pool.Reset(); err != nil {
+	if err := pool.Reset(); err != nil {
 		t.Fatal(err)
 	}
-	if !lease.Value().closed.Load() || pool.Snapshot().Count != 0 {
+	if !value.closed.Load() || pool.Snapshot().Count != 0 {
 		t.Fatal("reset did not close and remove values")
 	}
 }
@@ -112,18 +141,14 @@ func TestDeadlinePoolSweeperAndReset(t *testing.T) {
 func BenchmarkDeadlinePoolAcquireHit(b *testing.B) {
 	pool := newDeadlinePoolForTest(1, time.Minute)
 	defer pool.Close()
-	lease, err := pool.Acquire(1, func(int) (*deadlinePoolTestValue, error) { return new(deadlinePoolTestValue), nil })
-	if err != nil {
+	use := func(*deadlinePoolTestValue) {}
+	if err := pool.Use(1, createDeadlineValue, use); err != nil {
 		b.Fatal(err)
 	}
-	lease.Release()
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
-		lease, acquireErr := pool.Acquire(1, nil)
-		if acquireErr != nil {
-			b.Fatal(acquireErr)
+		if err := pool.Use(1, createDeadlineValue, use); err != nil {
+			b.Fatal(err)
 		}
-		lease.Release()
 	}
 }

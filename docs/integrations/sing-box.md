@@ -140,7 +140,7 @@ state. Keep packet-path diagnostics free of scans and logs.
 | Bound listener | Publish with `RegisterListener` or `RegisterPacketConnCleanup` only after bind. Capture the exact token and share its idempotent cleanup with the final transport via `WrapPacketConnCleanup`. Unregister before closing the FD. |
 | Outbound dial | Register before connect. Roll back failed attempts. Retain the winning socket through parallel and lazy/TFO paths. Preserve half-close, raw access where available and batch I/O. |
 | External `OpenUDP` | `common/dialer/ebpf_self_bypass_linux.go` rolls failed attempts back before interface retry. Success transfers socket lifetime to the external transport without a synchronous close callback. Cleanup depends on the selected backend. Bounded map-full reclaim is a last resort. |
-| Reply socket | `udp_reply_socket_pool.go` uses `runtime.DeadlinePool` leases independently of NAT deadlines. Release each lease, quiesce users, then stop the sweeper and close the pool. |
+| Reply socket | `udp_reply_socket_pool.go` writes inside `runtime.DeadlinePool.Use` independently of NAT deadlines. Quiesce writers, then stop the sweeper and close the pool. |
 
 The network manager owns unclaimed self-bypass state. The inbound assumes
 cleanup after claiming it. A borrowed listener never closes the registry.

@@ -69,12 +69,13 @@ remain one-way and it removes a real ownership or semantic coupling.
    alive until the runtime and all its sockets have closed. A retained
    owner with failed cleanup must remain reachable for retry.
 
-A [deadline pool](runtime/deadline_pool.go) lease protects against idle
-eviction only. `Reset` closes all values and permits reuse. `Close` closes
-all values and rejects new acquisitions. Both may invalidate outstanding
-leases, so coordinate borrowers first. `Stop` joins the sweeper separately.
-Creation and close callbacks run under pool locks and must not reenter.
-See [lease tests](runtime/deadline_pool_test.go).
+[DeadlinePool.Use](runtime/deadline_pool.go) protects a value from idle
+and capacity eviction until the synchronous callback exits. The callback
+runs without pool locks. Stop using the value before returning. Quiesce
+users before resetting or closing the pool, as both close all values.
+`Reset` permits reuse. `Close` rejects new calls. `Stop` joins the sweeper
+separately. Creation and close callbacks run under pool locks and must
+not reenter. See the [pool tests](runtime/deadline_pool_test.go).
 
 ## Data-plane ownership matrix
 
