@@ -11,20 +11,20 @@ import (
 )
 
 func TestTCSelectionLoadFailures(t *testing.T) {
-	for successAt := 0; successAt < 4; successAt++ {
+	for successAt := 0; successAt < 6; successAt++ {
 		states := BackendSelections{"tcp_listener": {Requested: "sockmap"}, "self_visibility": {Requested: "sk_storage"}}
-		var calls [][3]bool
-		_, _, legacy, storage, sockmap, err := selectTCResources(false, true, true, states,
-			func(legacy, storage, sockmap bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
-				calls = append(calls, [3]bool{legacy, storage, sockmap})
+		var calls []tcLoadCandidate
+		_, _, selected, err := selectTCResources(tcLoadCandidate{LegacyTCP: false, Storage: true, Sockmap: true}, states,
+			func(candidate tcLoadCandidate) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+				calls = append(calls, candidate)
 				if len(calls)-1 == successAt {
 					return nil, nil, nil
 				}
 				return nil, nil, errors.New("injected verifier failure")
 			})
-		want := [][3]bool{{false, true, true}, {false, false, true}, {true, true, true}, {true, false, true}}
-		if err != nil || !reflect.DeepEqual(calls, want[:successAt+1]) || [3]bool{legacy, storage, sockmap} != want[successAt] {
-			t.Fatalf("unexpected selection: calls=%v legacy=%v storage=%v sockmap=%v err=%v", calls, legacy, storage, sockmap, err)
+		want := []tcLoadCandidate{{false, true, true}, {false, false, true}, {true, true, true}, {true, false, true}, {true, true, false}, {true, false, false}}
+		if err != nil || !reflect.DeepEqual(calls, want[:successAt+1]) || selected != want[successAt] {
+			t.Fatalf("unexpected selection: calls=%v selected=%+v err=%v", calls, selected, err)
 		}
 		attempts := len(states["tcp_listener"].FallbackAttempts) + len(states["self_visibility"].FallbackAttempts)
 		if attempts != successAt {
@@ -41,18 +41,18 @@ func TestTCSelectionSockmapFallback(t *testing.T) {
 		"udp_sk_lookup":   {Requested: "sk_lookup"},
 		"self_visibility": {Requested: "sk_storage"},
 	}
-	var calls [][3]bool
-	_, _, legacy, storage, sockmap, err := selectTCResources(false, false, true, states,
-		func(legacy, storage, sockmap bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
-			calls = append(calls, [3]bool{legacy, storage, sockmap})
-			if sockmap {
+	var calls []tcLoadCandidate
+	_, _, selected, err := selectTCResources(tcLoadCandidate{LegacyTCP: false, Storage: false, Sockmap: true}, states,
+		func(candidate tcLoadCandidate) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+			calls = append(calls, candidate)
+			if candidate.Sockmap {
 				return nil, nil, sockmapErr
 			}
 			return nil, nil, nil
 		})
-	want := [][3]bool{{false, false, true}, {true, false, true}, {true, false, false}}
-	if err != nil || !reflect.DeepEqual(calls, want) || !legacy || storage || sockmap {
-		t.Fatalf("unexpected sockmap fallback: calls=%v legacy=%v storage=%v sockmap=%v err=%v", calls, legacy, storage, sockmap, err)
+	want := []tcLoadCandidate{{false, false, true}, {true, false, true}, {true, false, false}}
+	if err != nil || !reflect.DeepEqual(calls, want) || !selected.LegacyTCP || selected.Storage || selected.Sockmap {
+		t.Fatalf("unexpected sockmap fallback: calls=%v selected=%+v err=%v", calls, selected, err)
 	}
 	for name, reason := range map[string]string{
 		"tcp_listener":  "tcp_sockmap_unavailable",
@@ -72,16 +72,16 @@ func TestTCSelectionSockmapFallback(t *testing.T) {
 func TestTCSelectionDoesNotDropWorkingSockmap(t *testing.T) {
 	states := BackendSelections{"tcp_listener": {Requested: "sockmap"}}
 	calls := 0
-	_, _, legacy, storage, sockmap, err := selectTCResources(false, false, true, states,
-		func(legacy, storage, sockmap bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+	_, _, selected, err := selectTCResources(tcLoadCandidate{LegacyTCP: false, Storage: false, Sockmap: true}, states,
+		func(candidate tcLoadCandidate) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
 			calls++
-			if !sockmap {
+			if !candidate.Sockmap {
 				t.Fatal("working SOCKMAP path tried direct fallback")
 			}
 			return nil, nil, nil
 		})
-	if err != nil || calls != 1 || legacy || storage || !sockmap {
-		t.Fatalf("unexpected direct selection: calls=%d legacy=%v storage=%v sockmap=%v err=%v", calls, legacy, storage, sockmap, err)
+	if err != nil || calls != 1 || selected.LegacyTCP || selected.Storage || !selected.Sockmap {
+		t.Fatalf("unexpected direct selection: calls=%d selected=%+v err=%v", calls, selected, err)
 	}
 	if attempts := len(states["tcp_listener"].FallbackAttempts); attempts != 0 {
 		t.Fatalf("successful SOCKMAP path recorded %d fallback attempts", attempts)
@@ -93,8 +93,8 @@ func TestTCSelectionExhaustedAndLegacy(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		states := BackendSelections{"tcp_listener": {Requested: "sockmap"}, "self_visibility": {Requested: "sk_storage"}}
 		calls := 0
-		maps, programs, _, _, _, err := selectTCResources(legacy, true, true, states,
-			func(bool, bool, bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+		maps, programs, _, err := selectTCResources(tcLoadCandidate{LegacyTCP: legacy, Storage: true, Sockmap: true}, states,
+			func(tcLoadCandidate) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
 				calls++
 				return nil, nil, failure
 			})

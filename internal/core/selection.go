@@ -12,31 +12,37 @@ type (
 	BackendSelection  = selectionModel.BackendSelection
 )
 
+type tcLoadCandidate struct {
+	LegacyTCP bool
+	Storage   bool
+	Sockmap   bool
+}
+
 // selectTCResources preserves the production retry order while making actual
 // load failures testable without privileged maps or global test hooks.
-func selectTCResources(legacy, storage, sockmap bool, states BackendSelections,
-	load func(bool, bool, bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error),
-) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, bool, bool, bool, error) {
-	preferredStorage := storage
+func selectTCResources(candidate tcLoadCandidate, states BackendSelections,
+	load func(tcLoadCandidate) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error),
+) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, tcLoadCandidate, error) {
+	preferredStorage := candidate.Storage
 	for {
-		maps, programs, err := load(legacy, storage, sockmap)
+		maps, programs, err := load(candidate)
 		if err == nil {
-			return maps, programs, legacy, storage, sockmap, nil
+			return maps, programs, candidate, nil
 		}
 		switch {
-		case storage:
+		case candidate.Storage:
 			rejectBackend(states, "self_visibility", "sk_storage", "object_load", "tc_storage_object_load_failed", err)
-			storage = false
-		case !legacy:
+			candidate.Storage = false
+		case !candidate.LegacyTCP:
 			rejectBackend(states, "tcp_listener", "sockmap", "object_load", "tcp_sockmap_object_load_failed", err)
-			legacy, storage = true, preferredStorage
-		case sockmap:
+			candidate.LegacyTCP, candidate.Storage = true, preferredStorage
+		case candidate.Sockmap:
 			rejectBackend(states, "tcp_listener", "sockmap", "object_load", "tcp_sockmap_unavailable", err)
 			rejectBackend(states, "udp_listener", "sockmap", "object_load", "udp_sockmap_unavailable", err)
 			rejectBackend(states, "udp_sk_lookup", "sk_lookup", "object_load", "sockmap_unavailable", nil)
-			sockmap, legacy, storage = false, true, preferredStorage
+			candidate.Sockmap, candidate.LegacyTCP, candidate.Storage = false, true, preferredStorage
 		default:
-			return nil, nil, legacy, storage, sockmap, err
+			return nil, nil, candidate, err
 		}
 	}
 }

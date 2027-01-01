@@ -362,9 +362,9 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	if storageAttempted {
 		selections["self_visibility"] = BackendSelection{Requested: "sk_storage", Probed: "unknown", Stage: "object_load"}
 	}
-	maps, loadedPrograms, legacyTCP, useStorage, sockmap, err := selectTCResources(legacyTCP, useStorage, true, selections,
-		func(legacy, storage, sockmap bool) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
-			return loadTCResources(config, mapOverrides, legacy, storage, sockmap, selections)
+	maps, loadedPrograms, selected, err := selectTCResources(tcLoadCandidate{LegacyTCP: legacyTCP, Storage: useStorage, Sockmap: true}, selections,
+		func(candidate tcLoadCandidate) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+			return loadTCResources(config, mapOverrides, candidate, selections)
 		})
 	if err != nil {
 		return nil, explainBPFPermissionError(err, memlockErr)
@@ -415,7 +415,7 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		sharedRedirect:      sharedRedirect,
 		selections:          selections,
 		runtime:             &tcRuntime{maps: maps, mapMetadata: mapMetadataFromOverrides(mapOverrides), programs: loadedPrograms},
-		tcpListenerMap:      config.EnableTCP && !legacyTCP && sockmap,
+		tcpListenerMap:      config.EnableTCP && !selected.LegacyTCP && selected.Sockmap,
 		control:             controlValue,
 		controlMapFD:        maps["tc_control"].FD(),
 		bypassPolicy:        bypassPolicy,
@@ -429,16 +429,16 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 			},
 		},
 		selfMapExternal:     config.EnableLocal && config.SelfBypassMap != nil,
-		selfStorageExternal: useStorage,
-		selfStorageActive:   useStorage,
+		selfStorageExternal: selected.Storage,
+		selfStorageActive:   selected.Storage,
 		selfStorageFallback: func() string {
-			if storageAttempted && !useStorage {
+			if storageAttempted && !selected.Storage {
 				return "tc_storage_object_load_failed"
 			}
 			return ""
 		}(),
 		udpEnabled:     config.EnableUDP,
-		udpListenerMap: config.EnableUDP && sockmap,
+		udpListenerMap: config.EnableUDP && selected.Sockmap,
 		tcpListenerEnabled: [2]bool{
 			config.EnableTCP && config.EnableIPv4,
 			config.EnableTCP && (config.EnableLocalIPv6 || config.EnableSharedIPv6),
@@ -492,7 +492,7 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 	return backend, nil
 }
 
-func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, legacyTCP, storage, sockmap bool, states BackendSelections) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
+func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, selected tcLoadCandidate, states BackendSelections) (map[string]*CiliumEBPF.Map, []*CiliumEBPF.Program, error) {
 	mapOverrides := make(map[string]mapSpecOverride, len(baseOverrides))
 	for name, override := range baseOverrides {
 		mapOverrides[name] = override
@@ -501,11 +501,11 @@ func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, 
 	// direct lookup. UDP registration is independently optional and falls back
 	// to sk_lookup_udp when a vendor kernel rejects the socket. A kernel that
 	// cannot create SOCKMAP drops the map and loads a direct-lookup program.
-	if !sockmap || (legacyTCP && !config.EnableUDP) {
+	if !selected.Sockmap || (selected.LegacyTCP && !config.EnableUDP) {
 		delete(mapOverrides, "tc_listener_sockets")
 	}
 	loadSpec := loadTC
-	if storage {
+	if selected.Storage {
 		loadSpec = loadTCStorage
 	} else {
 		delete(mapOverrides, "tc_self_storage")
@@ -521,7 +521,7 @@ func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, 
 		maps["tc_self_sockets"] = config.SelfBypassMap
 		_ = createdMap.Close()
 	}
-	externalSelfStorage := storage && config.SelfBypassStorage != nil
+	externalSelfStorage := selected.Storage && config.SelfBypassStorage != nil
 	if externalSelfStorage {
 		createdMap := maps["tc_self_storage"]
 		maps["tc_self_storage"] = config.SelfBypassStorage
@@ -545,19 +545,19 @@ func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, 
 	delivery := "classifier/isolated_delivery"
 	deliverySKLookup := "classifier/isolated_delivery_sk_lookup"
 	switch {
-	case !config.EnableTCP && sockmap:
+	case !config.EnableTCP && selected.Sockmap:
 		delivery += "_udp"
 		deliverySKLookup += "_udp"
 	case !config.EnableTCP:
 		delivery += "_udp_direct"
-	case legacyTCP && sockmap && config.EnableUDP:
+	case selected.LegacyTCP && selected.Sockmap && config.EnableUDP:
 		delivery += "_legacy"
-	case legacyTCP:
+	case selected.LegacyTCP:
 		delivery += "_direct"
 	}
 	selections = append(selections, programSelection{section: delivery, kernelProgramName: kernelProgramNameTCDelivery})
 	programIndexes = append(programIndexes, tcProgramDeliveryIngress)
-	if config.EnableUDP && sockmap {
+	if config.EnableUDP && selected.Sockmap {
 		selections = append(selections, programSelection{section: deliverySKLookup, kernelProgramName: kernelProgramNameTCDeliverySKLookup})
 		programIndexes = append(programIndexes, tcProgramDeliveryIngressSKLookup)
 	}
@@ -586,7 +586,7 @@ func loadTCResources(config TCConfig, baseOverrides map[string]mapSpecOverride, 
 	for index, program := range loadedPrograms {
 		programs[programIndexes[index]] = program
 	}
-	if config.EnableUDP && sockmap {
+	if config.EnableUDP && selected.Sockmap {
 		// SK_LOOKUP is an optional performance path. Loading it separately keeps
 		// the established TC delivery program available on kernels that reject
 		// this program type or its netns attachment.
