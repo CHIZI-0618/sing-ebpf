@@ -37,10 +37,18 @@ Optional fast paths retain compatible fallbacks.
 
 ## Build
 
-Use Linux or Android with the `with_ebpf` build tag:
+In the consuming module, pin a compatible release. For example, to use beta.8:
 
 ```sh
-go get github.com/CHIZI-0618/sing-ebpf@v0.1.0-beta.4
+go get github.com/CHIZI-0618/sing-ebpf@v0.1.0-beta.8
+```
+
+The sing-box development branch can pin a newer pseudo-version. Check its
+[go.mod](https://github.com/CHIZI-0618/sing-box/blob/ebpf-inbound/go.mod)
+when reproducing a report. Build for Linux or Android with `with_ebpf`.
+To test this checkout on Linux:
+
+```sh
 go test -tags with_ebpf ./...
 ```
 
@@ -49,7 +57,7 @@ cgo, an Android NDK, clang, libbpf, bpftool or kernel BTF. Runtime privileges an
 kernel configuration are described in [Platform requirements](docs/platforms.md).
 
 For sing-box configuration and deployment, use the
-[eBPF inbound documentation](https://github.com/CHIZI-0618/sing-box/blob/ebpf-inbound/docs/configuration/inbound/ebpf.md).
+[eBPF inbound documentation](https://github.com/CHIZI-0618/sing-box.sagernet.org/blob/main/content/docs/configuration/inbound/ebpf.mdx).
 
 ## Documentation
 
@@ -63,4 +71,6 @@ For sing-box configuration and deployment, use the
 | [Developing](DEVELOPING.md) | Generation, ABI, compatibility tests and release checks |
 | [sing-box integration](docs/integrations/sing-box.md) | Consumer ownership, UDP lifecycle and diagnostic encoding |
 | [Checksum/offload verification](docs/checksum-offload.md) | Physical-NIC validation tool and report interpretation |
+| [Optional kernel paths](docs/design/optional-kernel-paths.md) | Available options and mechanisms under evaluation |
+| [UDP reclaim measurements](docs/design/udp-reclaim-measurements.md) | Observer costs, evidence and limitations |
 | [Fragment interception proposal](docs/design/fragment-interception.md) | Unimplemented input-fragment coverage and acceptance criteria |

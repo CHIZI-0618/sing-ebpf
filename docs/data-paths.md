@@ -297,9 +297,12 @@ increment their own failure classes; they do not evict active return routes.
 
 ### Policy routing
 
-Selected packets carry a runtime-allocated routing mark bit; other mark bits
-are preserved. This is packet delivery routing, not socket self-bypass via
-`SO_MARK`. Dedicated IPv4/IPv6 rules select local routes in a private table.
+Local bypass matching reads the original packet mark before selection.
+On isolated delivery, the classifier assigns the entire `skb->mark` to the
+runtime routing mark. The private routing rule matches the allocated bit
+using a mask. The return classifier clears the mark before redirecting.
+Do not rely on other mark bits surviving this path. This is separate from
+socket self-bypass. Dedicated IPv4/IPv6 rules select local routes in a private table.
 Two `/1` routes per family avoid Android kernels rejecting a local `/0` route.
 
 Routing slots coordinate mark, table and rule-priority allocation. Setup rejects
@@ -314,6 +317,15 @@ own flow state, local routes and `route_localnet` leases, independently of a
 local cgroup or socket-assignment path. `SharedPacketRewriteRuntime` exclusively
 owns its backend; consumers borrow it for flow and policy operations, not close
 ownership. Backend creation may wait until an eligible interface exists.
+
+The consumer looks up the original client and destination using the
+token before handing traffic to a session. Keep the reply binding alive
+until its owner retires it. A new flow can reuse a tuple, so release the
+old generation by its handle rather than deleting the current tuple.
+On interface replacement, discard stale bindings in the consumer purge
+callback. Compare rewrite errors, token admission failures and interface
+reconciliation failures separately. A missing lookup alone cannot tell
+whether a flow expired or publication failed.
 
 ## Self-bypass and process tracking
 

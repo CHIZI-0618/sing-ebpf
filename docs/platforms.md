@@ -25,13 +25,22 @@ scope that requests IPv6.
 SOCKMAP, SK_LOOKUP, SK_STORAGE, TCX, coarse time and batch commands are optional
 and have independently selected fallbacks. `CONFIG_INET_UDP_DIAG` is optional;
 without the cgroup socket-release hook it lets maintenance reclaim UDP state of
-released sockets before LRU eviction. Objects contain neither BTF nor
-CO-RE sections. BTF may still supply positive evidence for the kernel safety
+released sockets before LRU eviction. Packet objects contain neither BTF nor
+CO-RE sections. The separate `map_count` diagnostic iterator retains BTF.
+Deep diagnostics fall back to bounded enumeration when it is unavailable
+(see [map observations](diagnostics.md#map-metadata-and-health)). BTF may still supply positive evidence for the kernel safety
 exception below; it is not a general loading prerequisite.
 
 The optional cgroup network-namespace filter requires `SO_NETNS_COOKIE` and
 `bpf_get_netns_cookie` for cgroup socket-address programs (upstream Linux 5.7+
 or equivalent backports). It is not part of the default cgroup path.
+
+Local TC namespace filtering also needs `SO_NETNS_COOKIE` and classifier
+support for `bpf_get_netns_cookie`. Local cgroup mark matching requires
+working `bpf_getsockopt(SO_MARK)` on each selected socket-address hook.
+See [socket marks](design/optional-kernel-paths.md#socket-marks) for the
+temporary marked-socket probe during preparation. TC reads the packet mark.
+Unsupported explicit filters fail preparation.
 
 The optional UDP socket-destruction observer uses `NETLINK_SOCK_DIAG` multicast
 notifications (upstream Linux 4.2+) and `SO_COOKIE` (4.12+), making 4.12 its
@@ -155,6 +164,7 @@ library checks this release range and requires positive fixed-layout BTF
 evidence there. If it cannot confirm the fix, it refuses the update. There is
 no unsafe override. The check is separate from normal capability detection.
 
+UID ranges can require LPM writes even without an address prefix.
 Empty policy maps do not require LPM updates. Consumers may omit redundant
 force-intercept prefixes when their own semantics permit it, but the library
 does not infer application defaults. `NeedLPMPolicy` reserves the check for

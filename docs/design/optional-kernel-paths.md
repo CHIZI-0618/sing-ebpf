@@ -1,14 +1,16 @@
 # Optional kernel paths
 
-This note records evaluated mechanisms that are not part of the default data
-path. They must remain capability-selected additions and must not raise the
+Local mark matching is available by configuration. UDP destroy notifications
+are selected by the consumer after verification. BPF timers and conntrack
+kfuncs remain design candidates. They must remain capability-selected additions and must not raise the
 minimum kernel requirements described in [platforms](../platforms.md).
 
 ## Socket marks
 
 `SO_MARK` is an opt-in local bypass policy for integrations that own or
-coordinate their routing mark namespace. sing-ebpf neither allocates nor
-changes packet marks. The caller supplies `(mark, mask)` rules and is
+coordinate their routing mark namespace. The bypass check only reads the mark.
+[Private delivery routing](../data-paths.md#policy-routing) separately
+sets and clears packet marks. The caller supplies `(mark, mask)` rules and is
 responsible for avoiding conflicts with netd, policy routing, firewall rules,
 and other transparent-proxy software. No default mark is safe across Linux and
 Android:
@@ -44,7 +46,9 @@ does not call `bpf_getsockopt`.
 ## UDP destroy notifications
 
 The separate [UDP reclaim measurements](udp-reclaim-measurements.md) evaluate
-socket destroy notifications. That experiment remains opt-in: subscribing has
+socket destroy notifications. The library defaults to off. The sing-box adapter requests
+the observer for compatibility cleanup when release events are unavailable.
+Keep selection explicit because subscribing has
 namespace-wide kernel cost and does not eliminate the reconciliation watchdog.
 
 ## BPF timers
