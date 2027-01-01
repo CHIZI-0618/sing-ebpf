@@ -565,6 +565,24 @@ queue bytes, batch sizes, drops, CPU and memory high-water marks. Distinguish
 SOCKMAP registration from actual SK_LOOKUP attachment, retain batch/per-key
 comparisons, and report unavailable modes rather than treating them as zero.
 
+### Handover and resource regression checks
+
+The kernel matrix requires `TestTCReplyRouteHandover` on the socket assignment
+profiles. The sing-box integration workflow also sends the first alternate
+UDP reply after a network change with the janitor stopped. Keep both tests:
+a successful map lookup alone cannot prove delivery.
+
+`TestTCPreparationBudget` runs in a child with a temporarily reduced descriptor
+limit. It checks failed preparation, overlap with a live backend and final
+cleanup. Its FD counts include the process and the directory used for counting.
+Map memory covers only maps reporting memlock. These figures exclude listeners,
+attached links and the rest of the consumer process.
+
+A manual run of Verify sing-ebpf records eight samples for TCP accept and
+owner map hits and misses in the verifier artifact. Compare like-for-like
+runs with benchstat. The lookup benchmark excludes hook execution and process
+metadata resolution. Use the sing-box workflow for the latter and UDP ingress.
+
 ### Measuring the socket assignment path
 
 Run `BenchmarkTCIngress` in a private network namespace. New flows use unique
