@@ -186,11 +186,24 @@ func testTCReleasedReturnRouteReclaim(t *testing.T, mode int32) {
 // a late close nor a competing publisher may transfer the old alias.
 func TestTCReplyRouteHandover(t *testing.T) {
 	requireEBPFIntegration(t, "verify UDP alias ownership across networks")
+	// The matrix also runs this test in a fresh process, without a
+	// preceding PrepareTC to raise the pre-memcg kernel's memlock limit.
+	if err := raiseMemlockLimit(); err != nil {
+		t.Logf("memlock adjustment: %v", err)
+	}
 	for _, address := range []string{"192.0.2.2:41000", "[2001:db8::2]:41000"} {
 		t.Run(address, func(t *testing.T) {
-			b := newTestAssignmentBackend(t)
-			b.flowStore.assignment.capacity = 64
-			m := b.runtime.maps["tc_return"]
+			const capacity = 4 // original and alias on each of two networks
+			m, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{
+				Type: CiliumEBPF.Hash, MaxEntries: capacity,
+				KeySize: uint32(unsafe.Sizeof(tcAssignKey{})), ValueSize: uint32(unsafe.Sizeof(tcReturnValue{})),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			b := &TCBackend{runtime: &tcRuntime{maps: map[string]*CiliumEBPF.Map{"tc_return": m}}}
+			b.flowStore.assignment.capacity = capacity
 			client := netip.MustParseAddrPort(address)
 			dst := netip.AddrPortFrom(client.Addr().Next(), 53)
 			alias := netip.AddrPortFrom(dst.Addr().Next(), 53)
@@ -226,6 +239,12 @@ func TestTCReplyRouteHandover(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer current.Release()
+			// Full capacity rejects an unrelated alias, even if the old
+			// generation has no further packets.
+			other := netip.AddrPortFrom(dst.Addr(), 5353)
+			if h, err := b.AcquireReplyRoute(second, other); err == nil || h.IsValid() {
+				t.Fatal("full return map admitted an alias")
+			}
 			first.Release()
 			old.Release()
 			var result TCFlowSweepResult
@@ -239,7 +258,6 @@ func TestTCReplyRouteHandover(t *testing.T) {
 			again.Release()
 			// Even a malformed existing value at the current key must not
 			// be retained or overwritten by the EEXIST path.
-			other := netip.AddrPortFrom(dst.Addr(), 5353)
 			key, _ := makeTCAssignKey(ProtocolUDP, other, client, 2)
 			for _, v := range []tcReturnValue{
 				{Generation: 1, NetworkGeneration: 1, InterfaceIndex: 7},
