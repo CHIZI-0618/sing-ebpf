@@ -4,6 +4,8 @@ This is a design proposal, not an implemented capability. External fragments
 currently follow the existing pass-through policy. Private-namespace reply
 fragment handling is a separate capability and does not imply input coverage.
 
+See [current fragment behavior](../data-paths.md#fragments) for the implemented limits.
+
 ## Boundaries
 
 sing-ebpf owns parsing, bounded fragment state, capability selection and packet

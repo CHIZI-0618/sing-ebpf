@@ -126,6 +126,18 @@ rewrite attribution. The test tool remains independent of sing-box's API.
 The receiving payload is authoritative. A sending-side capture can report an
 incorrect checksum before the NIC has completed TX offload.
 
+Example TSV excerpt with shortened details, for illustration only:
+
+```text
+feature_state	check	result	detail
+all-on	shared_data_plane	NOT_TESTED	excluded by TEST_ROLE
+all-off	combination_setup	UNSUPPORTED	driver refused requested state
+```
+
+Save `ethtool -k "$LOCAL_IFACE"` before the run. After an unhandled
+termination, compare the current flags to that record, restore only changed
+features on the same interface, and read them back before resuming tests.
+
 ## Exit status
 
 - `0`: at least one check passed; no failures or unsupported combinations.

@@ -26,6 +26,10 @@ is always consumer → sing-ebpf.
 | `native/` | BPF C programs, shared parsers/policy helpers, and C ABI declarations |
 | `internal/bpfgen/` | Checked-in little-/big-endian objects, generated Go bindings, and source/object manifest |
 | `internal/core/` | Raw maps/programs/FDs, loaders, capability selection, probes, and low-level lifecycle owners |
+| `internal/policy/` | Final action values independent of kernel encoding |
+| `internal/selection/` | Capability evidence and fallback history |
+| `internal/ownership/` | Slots, leases and coordination locks |
+| `socket_lifecycle.go` | Borrowed registries, registration tokens and close wrappers |
 | root package | Public value types, policy compilation, backend façades, flow operations, and capability results |
 | `runtime/` | TC/TCX attachment, netkit/veth and sysctl ownership, topology reconciliation, recovery scheduling, health, and rollback |
 | `testing/checksumoffload/` | Real-NIC checksum and segmentation-offload verification tool |

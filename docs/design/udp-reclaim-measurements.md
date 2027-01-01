@@ -13,6 +13,11 @@ check skips reclamation or a dump fails. Reading diagnostics performs no procfs
 or netlink work. Counts describe maintenance, not packet activity or disk I/O;
 procfs is a kernel interface, not a disk file workload.
 
+For new samples, record the exact Git revision, toolchain, device and
+kernel, command, repetition count, workload and a durable raw-output link
+alongside the table. Where historical revisions or artifacts are absent,
+treat them as unrecorded. Do not infer them from the current checkout.
+
 ## Android baseline
 
 Measured on 2026-12-08 with Go 1.27.1, a PKX110 running Android 16 and kernel
