@@ -5,6 +5,7 @@ package core
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -72,6 +73,10 @@ func TestProcessTrackerMetadataAdmissionFailureIntegration(t *testing.T) {
 // socket metadata must be reclaimed by the process tracker itself.
 func TestProcessTrackerPolicySocketReleaseIntegration(t *testing.T) {
 	requireEBPFIntegration(t, "test process tracker metadata cleanup")
+	if os.Getenv("SING_EBPF_TEST_SHARED_SOCKET") == "1" {
+		sendTrackedDatagram(t, 3) // first ExtraFiles descriptor
+		return
+	}
 	root, err := DetectCgroup2Root()
 	if err != nil {
 		t.Fatal(err)
@@ -130,6 +135,9 @@ func TestProcessTrackerPolicySocketReleaseIntegration(t *testing.T) {
 				}
 				tracker.links = append(tracker.links, link)
 			}
+			if !policy {
+				assertSharedSocketOwner(t, tracker)
+			}
 			for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
 				for _, kind := range []int{unix.SOCK_STREAM, unix.SOCK_DGRAM} {
 					// Churn beyond capacity; cleanup must not depend on eviction.
@@ -142,6 +150,53 @@ func TestProcessTrackerPolicySocketReleaseIntegration(t *testing.T) {
 				t.Fatalf("successful publication changed failure counters: %+v, %v", stats, err)
 			}
 		})
+	}
+}
+
+func sendTrackedDatagram(t *testing.T, fd int) {
+	t.Helper()
+	if err := unix.Sendto(fd, []byte{1}, 0, &unix.SockaddrInet4{Port: 1, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The kernel owner follows the last observed sender, including when the
+// socket outlives that process. Compare raw TGIDs across the two sends so
+// this also exercises kernels where procfs exposes a child PID namespace.
+func assertSharedSocketOwner(t *testing.T, tracker *ProcessTracker) {
+	t.Helper()
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := os.NewFile(uintptr(fd), "shared UDP socket")
+	defer socket.Close()
+	cookie, err := unix.GetsockoptUint64(fd, unix.SOL_SOCKET, unix.SO_COOKIE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() ProcessSocketOwner {
+		t.Helper()
+		var value ProcessSocketOwner
+		if err := tracker.owners.Lookup(&cookie, &value); err != nil || value.ProcessID == 0 {
+			t.Fatalf("missing shared socket owner: %+v, %v", value, err)
+		}
+		return value
+	}
+	sendTrackedDatagram(t, fd)
+	parent := read()
+	child := exec.Command(os.Args[0], "-test.run=^TestProcessTrackerPolicySocketReleaseIntegration$")
+	child.ExtraFiles = []*os.File{socket}
+	child.Env = append(os.Environ(), "SING_EBPF_TEST_SHARED_SOCKET=1")
+	if output, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("child send: %v: %s", err, output)
+	}
+	if got := read(); got.ProcessID == parent.ProcessID || got.UserID != parent.UserID {
+		t.Fatalf("child send did not change process: %+v -> %+v", parent, got)
+	}
+	sendTrackedDatagram(t, fd)
+	if got := read(); got != parent {
+		t.Fatalf("parent did not regain ownership: %+v", got)
 	}
 }
 
