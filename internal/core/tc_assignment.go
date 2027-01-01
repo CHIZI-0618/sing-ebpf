@@ -193,7 +193,7 @@ func (b *TCBackend) AcceptTCP(source, destination netip.AddrPort) (TCAssignment,
 	}
 	b.access.RLock()
 	defer b.access.RUnlock()
-	assignment, err := b.readAssignmentLocked(key)
+	assignment, err := b.consumeTCPAssignmentLocked(&key)
 	if err != nil {
 		return TCAssignment{}, TCReturnHandle{}, err
 	}
@@ -218,39 +218,48 @@ func (b *TCBackend) LookupUDPAssignment(source, destination netip.AddrPort, inte
 	}
 	b.access.RLock()
 	defer b.access.RUnlock()
-	return b.readAssignmentLocked(key)
-}
-
-// Only TCP consumes setup metadata. Kernels without atomic consumption
-// leave it for bounded maintenance.
-func (b *TCBackend) readAssignmentLocked(key tcAssignKey) (TCAssignment, error) {
 	if b.runtime == nil {
 		return TCAssignment{}, errBackendClosed
 	}
-	var err error
 	var assignment TCAssignment
-	if key.Protocol == ProtocolTCP {
-		_, err = consumeMapElement(&b.flowStore.assignment.consumeMode, b.flowStore.assignment.mapFD,
-			unsafe.Pointer(&key), unsafe.Pointer(&assignment))
-	} else {
-		err = lookupMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&assignment))
-		if errors.Is(err, unix.ENOENT) {
-			err = b.lookupUnsettledAssignment(key, &assignment)
-		}
+	err = lookupMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&assignment))
+	if err != nil && errors.Is(err, unix.ENOENT) {
+		err = b.lookupUnsettledAssignment(key, &assignment)
 	}
+	if err = b.validateAssignmentLocked(&assignment, err); err != nil {
+		return TCAssignment{}, err
+	}
+	return assignment, nil
+}
+
+// Kernels without atomic consumption leave TCP setup metadata for bounded maintenance.
+func (b *TCBackend) consumeTCPAssignmentLocked(key *tcAssignKey) (TCAssignment, error) {
+	if b.runtime == nil {
+		return TCAssignment{}, errBackendClosed
+	}
+	var assignment TCAssignment
+	_, err := consumeMapElement(&b.flowStore.assignment.consumeMode, b.flowStore.assignment.mapFD,
+		unsafe.Pointer(key), unsafe.Pointer(&assignment))
+	if err = b.validateAssignmentLocked(&assignment, err); err != nil {
+		return TCAssignment{}, err
+	}
+	return assignment, nil
+}
+
+func (b *TCBackend) validateAssignmentLocked(assignment *TCAssignment, err error) error {
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
-			return TCAssignment{}, fmt.Errorf("%w: %w", ErrTCAssignmentNotFound, err)
+			return fmt.Errorf("%w: %w", ErrTCAssignmentNotFound, err)
 		}
-		return TCAssignment{}, err
+		return err
 	}
 	// A released record still describes datagrams delivered before its close.
 	assignment.NetworkGeneration &= networkGenerationMask
 	if assignment.NetworkGeneration != b.control.NetworkGeneration {
-		return TCAssignment{}, fmt.Errorf("%w: %w", ErrTCAssignmentStale, unix.ENOENT)
+		return fmt.Errorf("%w: %w", ErrTCAssignmentStale, unix.ENOENT)
 	}
 	assignment.Path &^= tcPathNoMirror
-	return assignment, nil
+	return nil
 }
 
 // lookupUnsettledAssignment looks again for a record that was missing. A

@@ -145,7 +145,7 @@ func consumeTestTCP(b *TCBackend, source, destination netip.AddrPort) (TCAssignm
 	}
 	b.access.RLock()
 	defer b.access.RUnlock()
-	return b.readAssignmentLocked(key)
+	return b.consumeTCPAssignmentLocked(&key)
 }
 
 func peekTestTCP(b *TCBackend, source, destination netip.AddrPort) (TCAssignment, error) {
