@@ -72,8 +72,11 @@ External fragment interception is a separate design described in
 
 ## Diagnostics
 
-The current wire contract is **schema 40**. Check the producer and both
-consumers together when changing it.
+The current wire contract is **schema 41**. Check the producer and both
+consumers together when changing it. Follow the
+[compatibility policy](../../DEVELOPING.md#compatibility-policy) during upstream
+syncs. Self-bypass rejection history lives in `selections["self.self_bypass"]`.
+Use the four classified TC return counters to calculate totals on demand.
 
 | Component | Source of truth | Compatibility check |
 | --- | --- | --- |
@@ -123,7 +126,7 @@ per service, summed across independent services. Memory pressure reduces
 it from 32 MiB to 16 MiB at warning and zero at critical. This limits appends
 to nonempty queues. An empty queue may accept one packet within both hard
 limits. Existing bytes remain readable, even above the new threshold.
-`queueDepth` is a count, and legacy `queueCapacity` is zero. Compare
+`queueDepth` counts packets. Compare
 `queueDrops` across samples from the same instance.
 
 Lightweight snapshots must not enumerate maps. Deep inspection is cancellable,

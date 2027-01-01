@@ -19,6 +19,34 @@ when Android/Linux support and generated-object behavior remain compatible.
 The module must not use a sing-box or sing-tun fork. The dependency direction
 is always consumer → sing-ebpf.
 
+## Compatibility policy
+
+Treat a missing kernel capability and a removed Go API as separate cases.
+
+- **Runtime correctness is required.** Preserve supported Linux and Android
+  kernels, including vendor backports and partial feature implementations.
+  Keep probes, representative loads, attach and registration checks, ownership
+  rollback and the working fallback for each supported data plane. A version
+  string or a successful probe alone cannot establish that a path works.
+  Report an unsupported required feature explicitly. Preserve the user's
+  routing, isolation and cleanup semantics on every fallback.
+- **Development APIs move together.** Update `sing-ebpf/dev` and the current
+  `sing-box/ebpf-inbound` consumer in the same change series. Remove superseded
+  entry points, duplicate fields, aliases and branches that only serve older
+  library versions. Pin both consumer modules to the tested commit. Stable
+  dependency builds check the selected module graph. They do not freeze the
+  development API or move a release branch.
+- **Diagnostics use one current schema.** For a breaking wire change, advance
+  the schema, reserve removed protobuf tags and names, regenerate bindings and
+  update the dashboard, benchmark validator and fixtures together. Reject a
+  mismatched schema before interpreting counters. Keep historical reports tied
+  to their original versions. Do not emit redundant values for old clients.
+- **Verify reachability before deleting tests.** Remove tests whose only subject
+  was a deleted API. Move live assertions with the owning mechanism. A skip
+  caused by build tags, privilege, kernel features, architecture or hardware
+  is conditional coverage. Exercise the applicable matrix or document the
+  remaining gap. Measure allocations and bounded work on changed hot paths.
+
 ## Repository map
 
 | Location | Responsibility |
