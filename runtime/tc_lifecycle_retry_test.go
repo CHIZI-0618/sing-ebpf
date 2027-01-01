@@ -5,6 +5,7 @@ package runtime
 import (
 	"errors"
 	"io"
+	"os"
 	"testing"
 
 	commonEBPF "github.com/CHIZI-0618/sing-ebpf"
@@ -260,5 +261,26 @@ func TestTCStaleRetryFinishesBeforeReusingAttachment(t *testing.T) {
 	}
 	if len(d.attachments) != 0 || len(current) != 0 || !a.IsClosed() {
 		t.Fatal("partially closed owner was reused")
+	}
+}
+
+// A failed namespace entry must not mark the desired reply MTU as applied.
+// Otherwise the next notification for the same topology skips configuration.
+func TestTCReconcileRetriesReplyMTU(t *testing.T) {
+	d := newStartupTestDataPlane(t, func(name string) (netlink.Link, error) {
+		link := testTCLink(name, testStartupLockIndex+0x120)
+		link.Attrs().MTU = 1280
+		return link, nil
+	}, nil)
+	d.namespace = &TCNamespace{}
+	d.replyMTU = 1500
+	d.delivery = &tcDeliveryLink{replyMTU: d.replyMTU}
+	for attempt := range 2 {
+		if err := d.reconcile("wan0", nil, nil); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+		if d.replyMTU != 1500 || d.delivery.replyMTU != 1500 {
+			t.Fatalf("unapplied MTU published: plane=%d delivery=%d", d.replyMTU, d.delivery.replyMTU)
+		}
 	}
 }

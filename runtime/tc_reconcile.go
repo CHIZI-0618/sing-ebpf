@@ -38,8 +38,11 @@ func (d *tcDataPlane) reconcile(localInterface string, sharedInterfaces []string
 			return mtuErr
 		}
 		if d.delivery != nil && d.delivery.replyMTU != mtu {
+			previous := d.delivery.replyMTU
 			d.delivery.replyMTU = mtu
 			if err = d.inNamespace(func() error { _, err := d.delivery.configureIsolatedPeer(true); return err }); err != nil {
+				// The same target must retry even if only one family was updated.
+				d.delivery.replyMTU = previous
 				return err
 			}
 		}
