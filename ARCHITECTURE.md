@@ -63,7 +63,7 @@ remain one-way and it removes a real ownership or semantic coupling.
    shared rewrite, the runtime calls its backend factory on reconciliation.
 3. A failed TC startup with successful rollback returns no runtime. If rollback
    also fails, retain the returned runtime and retry `Close`. See
-   [runtime construction](runtime/api.go) and [rollback tests](runtime).
+   [runtime construction](runtime/api.go) and [rollback tests](runtime/tc_lifecycle_retry_test.go).
 4. Quiesce new work and callbacks, join readers and maintenance, and release
    per-flow handles before disposing of their owners. Keep the namespace
    alive until the runtime and all its sockets have closed. A retained

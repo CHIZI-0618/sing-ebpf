@@ -99,7 +99,7 @@ matrix separately exercises BTF-backed optional paths.
 This workflow covers Android common patchsets, GKI configuration and verifier
 behaviour; it does not replace ARM64 Android devices with vendor modules,
 SELinux and OEM backports. Push CI uses the upstream matrix so ordinary changes
-do not rebuild both kernel families. Documentation-only changes skip the push
+do not rebuild both kernel families. Markdown-only changes run the lightweight documentation checks and skip the kernel push
 and pull-request verification workflows; workflow files, scripts and source
 changes continue to run them.
 

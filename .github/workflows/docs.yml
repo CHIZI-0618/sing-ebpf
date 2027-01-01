@@ -1,0 +1,14 @@
+name: Documentation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: python3 .github/scripts/check-docs.py
+      - run: go test -tags with_ebpf -run '^Example' .

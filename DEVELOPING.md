@@ -434,6 +434,10 @@ semantics without changing a function signature.
 
 ## Documentation and release gate
 
+For a documentation-only change, run `python3 .github/scripts/check-docs.py`
+and `go test -tags with_ebpf -run '^Example' .` on Linux. The first command
+checks local Markdown links and the BTF layout with `readelf`.
+
 Update the relevant architecture, data-path, platform, diagnostic or development
 reference when its contract changes. Keep README as the short entry point.
 Consumer documentation owns application configuration and operational guidance;
