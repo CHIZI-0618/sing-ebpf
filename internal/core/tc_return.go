@@ -77,7 +77,7 @@ type TCReturnHandle struct {
 func (h TCReturnHandle) IsValid() bool { return h.owner != nil && h.reference.generation != 0 }
 func (h TCReturnHandle) Release() {
 	if h.owner != nil {
-		h.owner.ReleaseReturnRoute(h)
+		h.owner.releaseReturnRoute(h)
 	}
 }
 
@@ -90,16 +90,20 @@ func (b *TCBackend) retainReturnRouteLocked(key tcAssignKey, value tcReturnValue
 	return TCReturnHandle{reference: ref, owner: b}
 }
 
-func (b *TCBackend) AcquireReturnRoute(protocol uint8, source, destination netip.AddrPort) (TCReturnHandle, error) {
-	if b == nil {
-		return TCReturnHandle{}, errBackendClosed
-	}
-	key, err := makeTCAssignKey(protocol, destination, source, 0)
+func (b *TCBackend) AcquireUDPReturnRoute(source, destination netip.AddrPort, networkGeneration uint32) (TCReturnHandle, error) {
+	key, err := makeTCAssignKey(ProtocolUDP, destination, source, 0)
 	if err != nil {
 		return TCReturnHandle{}, err
 	}
 	b.access.RLock()
 	defer b.access.RUnlock()
+	if b.control.NetworkGeneration != networkGeneration {
+		return TCReturnHandle{}, ErrTCAssignmentStale
+	}
+	return b.acquireReturnRouteLocked(key)
+}
+
+func (b *TCBackend) acquireReturnRouteLocked(key tcAssignKey) (TCReturnHandle, error) {
 	if b.runtime == nil || b.runtime.maps["tc_return"] == nil {
 		return TCReturnHandle{}, errBackendClosed
 	}
@@ -109,7 +113,7 @@ func (b *TCBackend) AcquireReturnRoute(protocol uint8, source, destination netip
 	// This matches prepare_isolated and isolated_return in tc_isolation.h.
 	key.InterfaceIndex = b.control.NetworkGeneration
 	var value tcReturnValue
-	if err = lookupMap(b.runtime.maps["tc_return"].FD(), unsafe.Pointer(&key), unsafe.Pointer(&value)); err != nil {
+	if err := lookupMap(b.runtime.maps["tc_return"].FD(), unsafe.Pointer(&key), unsafe.Pointer(&value)); err != nil {
 		return TCReturnHandle{}, err
 	}
 	if value.Generation == 0 {
@@ -185,7 +189,7 @@ func (b *TCBackend) AcquireReplyRoute(original TCReturnHandle, source netip.Addr
 	return b.retainReturnRouteLocked(key, current), nil
 }
 
-func (b *TCBackend) ReleaseReturnRoute(handle TCReturnHandle) {
+func (b *TCBackend) releaseReturnRoute(handle TCReturnHandle) {
 	if b == nil || handle.owner != b || !handle.IsValid() {
 		return
 	}

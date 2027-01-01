@@ -91,29 +91,32 @@ func (b *TCBackend) RegisterUDPListener(ipv6 bool, fd int) error {
 	return core.UnwrapTCBackend(b).RegisterUDPListener(ipv6, fd)
 }
 
-func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.AddrPort, interfaceIndex uint32, remove bool) (TCAssignment, error) {
-	return core.UnwrapTCBackend(b).LookupAssignment(protocol, source, destination, interfaceIndex, remove)
+// AcceptTCP consumes setup metadata when supported and pins the reply route.
+// Release the handle once after closing the connection. On error close the
+// connection without retrying the accept.
+func (b *TCBackend) AcceptTCP(source, destination netip.AddrPort) (TCAssignment, TCReturnHandle, error) {
+	return core.UnwrapTCBackend(b).AcceptTCP(source, destination)
 }
 
-// AcquireReturnRoute retains the reply route for a flow. Release the returned
-// handle once the session no longer needs the route.
-func (b *TCBackend) AcquireReturnRoute(protocol uint8, source, destination netip.AddrPort) (TCReturnHandle, error) {
-	return core.UnwrapTCBackend(b).AcquireReturnRoute(protocol, source, destination)
+// LookupUDPAssignment reads the published assignment without retiring it.
+func (b *TCBackend) LookupUDPAssignment(source, destination netip.AddrPort, interfaceIndex uint32) (TCAssignment, error) {
+	return core.UnwrapTCBackend(b).LookupUDPAssignment(source, destination, interfaceIndex)
 }
 
+// AcquireUDPReturnRoute pins the route for a new or changed binding. Pass
+// the network generation from LookupUDPAssignment. Release the handle once.
+func (b *TCBackend) AcquireUDPReturnRoute(source, destination netip.AddrPort, networkGeneration uint32) (TCReturnHandle, error) {
+	return core.UnwrapTCBackend(b).AcquireUDPReturnRoute(source, destination, networkGeneration)
+}
+
+// AcquireReplyRoute pins an alternate UDP reply source on a retained route.
 func (b *TCBackend) AcquireReplyRoute(original TCReturnHandle, source netip.AddrPort) (TCReturnHandle, error) {
 	return core.UnwrapTCBackend(b).AcquireReplyRoute(original, source)
 }
 
-// ReleaseReturnRoute drops one reference. The route may survive for late replies.
-func (b *TCBackend) ReleaseReturnRoute(handle TCReturnHandle) {
-	core.UnwrapTCBackend(b).ReleaseReturnRoute(handle)
-}
-
-// RemoveAssignmentIfMatch guards retirement against tuple reuse by checking
-// the expected assignment. A replacement must survive stale cleanup.
-func (b *TCBackend) RemoveAssignmentIfMatch(protocol uint8, source, destination netip.AddrPort, interfaceIndex uint32, expected TCAssignment) (bool, error) {
-	return core.UnwrapTCBackend(b).RemoveAssignmentIfMatch(protocol, source, destination, interfaceIndex, expected)
+// ReleaseUDPAssignmentIfMatch marks just this publication for delayed cleanup.
+func (b *TCBackend) ReleaseUDPAssignmentIfMatch(source, destination netip.AddrPort, interfaceIndex uint32, expected TCAssignment) (bool, error) {
+	return core.UnwrapTCBackend(b).ReleaseUDPAssignmentIfMatch(source, destination, interfaceIndex, expected)
 }
 
 func (b *TCBackend) SweepFlows(maxIdle time.Duration, fallbackBudget uint32) (TCFlowSweepResult, error) {

@@ -344,7 +344,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if string(buffer[:count]) != "udp request" || clientAddress.String() != client.LocalAddr().String() {
 		t.Fatalf("tuple/payload changed: %v %q", clientAddress, buffer[:count])
 	}
-	assignment, err := backend.LookupAssignment(commonEBPF.ProtocolUDP, netip.MustParseAddrPort(clientAddress.String()), netip.MustParseAddrPort(endpoint), 0, false)
+	assignment, err := backend.LookupUDPAssignment(netip.MustParseAddrPort(clientAddress.String()), netip.MustParseAddrPort(endpoint), 0)
 	if err != nil || assignment.InterfaceIndex != uint32(host.Attrs().Index) {
 		t.Fatalf("assignment=%+v err=%v", assignment, err)
 	}
@@ -424,10 +424,11 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if accepted.LocalAddr().String() != endpoint || accepted.RemoteAddr().String() != tcpClient.LocalAddr().String() {
 		t.Fatalf("TCP tuple changed: %v -> %v", accepted.RemoteAddr(), accepted.LocalAddr())
 	}
-	tcpAssignment, err := backend.LookupAssignment(commonEBPF.ProtocolTCP, netip.MustParseAddrPort(accepted.RemoteAddr().String()), netip.MustParseAddrPort(endpoint), 0, true)
+	tcpAssignment, tcpRoute, err := backend.AcceptTCP(netip.MustParseAddrPort(accepted.RemoteAddr().String()), netip.MustParseAddrPort(endpoint))
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer tcpRoute.Release()
 	accepted.SetDeadline(time.Now().Add(3 * time.Second))
 	tcpClient.SetDeadline(time.Now().Add(3 * time.Second))
 	if _, err = accepted.Write([]byte("tcp reply")); err != nil {
@@ -444,10 +445,11 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if _, err = io.ReadFull(accepted, buffer[:11]); err != nil || string(buffer[:11]) != "tcp request" {
 		t.Fatalf("TCP request %q: %v", buffer[:11], err)
 	}
-	assignment, err = backend.LookupAssignment(commonEBPF.ProtocolTCP, netip.MustParseAddrPort(accepted.RemoteAddr().String()), netip.MustParseAddrPort(endpoint), 0, false)
+	assignment, probe, err := backend.AcceptTCP(netip.MustParseAddrPort(accepted.RemoteAddr().String()), netip.MustParseAddrPort(endpoint))
+	probe.Release()
 	switch selection := backend.SelectionSnapshot().Selections["tcp_assignment_consume"]; selection.Selected {
 	case "lookup_and_delete":
-		if !errors.Is(err, unix.ENOENT) {
+		if !errors.Is(err, commonEBPF.ErrTCAssignmentNotFound) {
 			t.Fatalf("established TCP segments recreated the consumed assignment: %+v err=%v", assignment, err)
 		}
 	case "lookup_only":
@@ -501,8 +503,10 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if acceptedAgain.RemoteAddr().String() != reusedAddress.String() {
 		t.Fatalf("reused TCP tuple changed: %v", acceptedAgain.RemoteAddr())
 	}
-	if _, err = backend.LookupAssignment(commonEBPF.ProtocolTCP, netip.MustParseAddrPort(acceptedAgain.RemoteAddr().String()), netip.MustParseAddrPort(endpoint), 0, true); err != nil {
+	if _, h, err := backend.AcceptTCP(netip.MustParseAddrPort(acceptedAgain.RemoteAddr().String()), netip.MustParseAddrPort(endpoint)); err != nil {
 		t.Fatal(err)
+	} else {
+		h.Release()
 	}
 	checkRedirect()
 	if healthy, err := d.healthCheck(localInterface, sharedInterfaces, nil); err != nil || !healthy {

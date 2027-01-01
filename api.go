@@ -162,6 +162,9 @@ var (
 	ErrTCAssignmentStale    = core.ErrTCAssignmentStale
 )
 
+// ErrTCReturnRoute identifies a failure after TCP setup metadata was read.
+var ErrTCReturnRoute = core.ErrTCReturnRoute
+
 // CompileActionPolicy accepts only final pass/intercept rules. Configuration
 // semantics such as DNS, FakeIP and rule-sets must be compiled by the caller.
 func CompileActionPolicy(config ActionPolicy) (CompiledPolicy, error) {

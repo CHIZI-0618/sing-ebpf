@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"os"
 	"testing"
+
+	CiliumEBPF "github.com/cilium/ebpf"
 )
 
 func TestTCPAssignmentSYNConsumeIntegration(t *testing.T) {
@@ -47,7 +49,15 @@ func TestTCPAssignmentSYNConsumeIntegration(t *testing.T) {
 				}
 				lookup := func(remove bool) TCAssignment {
 					t.Helper()
-					value, err := backend.LookupAssignment(ProtocolTCP, source, destination, 0, remove)
+					var value TCAssignment
+					var err error
+					if remove {
+						var handle TCReturnHandle
+						value, handle, err = backend.AcceptTCP(source, destination)
+						handle.Release()
+					} else {
+						value, err = peekTestTCP(backend, source, destination)
+					}
 					if err != nil || value.Generation == 0 {
 						t.Fatalf("assignment lookup: value=%+v err=%v", value, err)
 					}
@@ -71,7 +81,7 @@ func TestTCPAssignmentSYNConsumeIntegration(t *testing.T) {
 					if value := lookup(false); value.Generation != first.Generation {
 						t.Fatal("lookup-only fallback changed the retained incarnation")
 					}
-				} else if _, err = backend.LookupAssignment(ProtocolTCP, source, destination, 0, false); !errors.Is(err, ErrTCAssignmentNotFound) {
+				} else if _, err = peekTestTCP(backend, source, destination); !errors.Is(err, CiliumEBPF.ErrKeyNotExist) {
 					t.Fatalf("ACK recreated assignment: %v", err)
 				}
 				reverse, err := makeTCAssignKey(ProtocolTCP, destination, source, backend.control.NetworkGeneration)
@@ -96,7 +106,7 @@ func TestTCPAssignmentSYNConsumeIntegration(t *testing.T) {
 				if err = backend.SetNetworkGeneration(8); err != nil {
 					t.Fatal(err)
 				}
-				if _, err = backend.LookupAssignment(ProtocolTCP, source, destination, 0, true); !errors.Is(err, ErrTCAssignmentStale) {
+				if _, _, err = backend.AcceptTCP(source, destination); !errors.Is(err, ErrTCAssignmentStale) {
 					t.Fatalf("old network incarnation accepted: %v", err)
 				}
 				publish()

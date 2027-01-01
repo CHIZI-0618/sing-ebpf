@@ -107,7 +107,7 @@ func benchmarkTCIngress(b *testing.B, shared bool, workload string, prefixes int
 		run(1)
 		if !udp && workload != "syn_retry" {
 			if want == testTCActRedirect {
-				if _, err = backend.LookupAssignment(ProtocolTCP, src, dst, 0, true); err != nil {
+				if _, err = consumeTestTCP(backend, src, dst); err != nil {
 					b.Fatal(err)
 				}
 				// Reproduce a consumed record even on lookup-only kernels.
@@ -166,54 +166,6 @@ func benchmarkTCIngress(b *testing.B, shared bool, workload string, prefixes int
 	}
 }
 
-// Each iteration includes the same map publication, so the comparison isolates
-// TCP consume syscalls. This is not an end-to-end TCP latency benchmark.
-func BenchmarkTCPAssignmentConsume(b *testing.B) {
-	requireEBPFIntegration(b, "benchmark TCP assignment consumption")
-	for _, legacy := range []bool{true, false} {
-		name := "atomic"
-		if legacy {
-			name = "lookup_delete_mirror"
-		}
-		b.Run(name, func(b *testing.B) {
-			backend := newTestAssignmentBackend(b)
-			source := netip.MustParseAddrPort("192.0.2.20:41014")
-			destination := netip.MustParseAddrPort("198.51.100.20:443")
-			key, err := makeTCAssignKey(ProtocolTCP, source, destination, 0)
-			if err != nil {
-				b.Fatal(err)
-			}
-			value := TCAssignment{Generation: 1}
-			if !legacy {
-				_, _ = backend.LookupAssignment(ProtocolTCP, source, destination, 0, true)
-				if backend.flowStore.assignment.consumeMode.Load() != mapLookupAndDeleteSupported {
-					b.Skip("atomic consume unavailable")
-				}
-			}
-			b.ReportAllocs()
-			b.ResetTimer()
-			for range b.N {
-				if err = updateMap(backend.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&value)); err != nil {
-					b.Fatal(err)
-				}
-				if legacy {
-					backend.access.RLock()
-					var result TCAssignment
-					if err = lookupMap(backend.flowStore.assignment.mapFD, unsafe.Pointer(&key), unsafe.Pointer(&result)); err != nil {
-						backend.access.RUnlock()
-						b.Fatal(err)
-					}
-					_ = deleteMap(backend.flowStore.assignment.mapFD, unsafe.Pointer(&key))
-					_ = deleteMap(backend.flowStore.assignment.udpLookupFD, unsafe.Pointer(&key))
-					backend.access.RUnlock()
-				} else if _, err = backend.LookupAssignment(ProtocolTCP, source, destination, 0, true); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
-	}
-}
-
 // BenchmarkTCPAcceptState includes an identical map publication each time.
 // Hold a separate reference to avoid timing release queue growth.
 func BenchmarkTCPAcceptState(b *testing.B) {
@@ -227,7 +179,7 @@ func BenchmarkTCPAcceptState(b *testing.B) {
 	if err := backend.runtime.maps["tc_return"].Put(rev, tcReturnValue{Generation: 1}); err != nil {
 		b.Fatal(err)
 	}
-	pinned, err := backend.AcquireReturnRoute(ProtocolTCP, src, dst)
+	pinned, err := backend.acquireReturnRouteLocked(rev)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -238,13 +190,9 @@ func BenchmarkTCPAcceptState(b *testing.B) {
 		if err := updateMap(backend.flowStore.assignment.mapFD, unsafe.Pointer(&k), unsafe.Pointer(&value)); err != nil {
 			b.Fatal(err)
 		}
-		a, err := backend.LookupAssignment(ProtocolTCP, src, dst, 0, true)
+		a, h, err := backend.AcceptTCP(src, dst)
 		if err != nil || a.Generation != 1 {
 			b.Fatalf("consume %+v: %v", a, err)
-		}
-		h, err := backend.AcquireReturnRoute(ProtocolTCP, src, dst)
-		if err != nil {
-			b.Fatal(err)
 		}
 		h.Release()
 	}

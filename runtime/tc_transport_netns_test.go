@@ -16,8 +16,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	commonEBPF "github.com/CHIZI-0618/sing-ebpf"
 )
 
 // These are guest-wide tick and scheduler counters, not per-program timings.
@@ -235,10 +233,7 @@ func measureTCPSetup(t *testing.T, f *udpStressFixture, family string) {
 				defer server.Close()
 				accepted := time.Now()
 				src := server.RemoteAddr().(*net.TCPAddr).AddrPort()
-				if _, err = f.backend.LookupAssignment(commonEBPF.ProtocolTCP, src, endpoint, 0, true); err != nil {
-					return err
-				}
-				h, err := f.backend.AcquireReturnRoute(commonEBPF.ProtocolTCP, src, endpoint)
+				_, h, err := f.backend.AcceptTCP(src, endpoint)
 				if err != nil {
 					return err
 				}

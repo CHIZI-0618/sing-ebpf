@@ -180,21 +180,50 @@ func makeTCAssignKey(protocol uint8, source, destination netip.AddrPort, interfa
 	return key, nil
 }
 
-// LookupAssignment atomically consumes TCP setup metadata when remove is set.
-// Kernels without that command retain the entry for bounded maintenance. UDP
-// lookups and their independently published listener mirror are unchanged.
-func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.AddrPort, interfaceIndex uint32, remove bool) (TCAssignment, error) {
-	key, err := makeTCAssignKey(protocol, source, destination, interfaceIndex)
+// AcceptTCP holds the control generation steady across the two map operations.
+// If pinning fails the caller closes the connection. Restoring consumed setup
+// metadata could overwrite a newer SYN.
+func (b *TCBackend) AcceptTCP(source, destination netip.AddrPort) (TCAssignment, TCReturnHandle, error) {
+	key, err := makeTCAssignKey(ProtocolTCP, source, destination, 0)
+	if err != nil {
+		return TCAssignment{}, TCReturnHandle{}, err
+	}
+	b.access.RLock()
+	defer b.access.RUnlock()
+	assignment, err := b.readAssignmentLocked(key)
+	if err != nil {
+		return TCAssignment{}, TCReturnHandle{}, err
+	}
+	key.SourceAddress, key.DestinationAddress = key.DestinationAddress, key.SourceAddress
+	key.SourcePort, key.DestinationPort = key.DestinationPort, key.SourcePort
+	handle, err := b.acquireReturnRouteLocked(key)
+	if err != nil {
+		return TCAssignment{}, TCReturnHandle{}, fmt.Errorf("%w: %w", ErrTCReturnRoute, err)
+	}
+	return assignment, handle, nil
+}
+
+var ErrTCReturnRoute = errors.New("retain TC TCP return route")
+
+func (b *TCBackend) LookupUDPAssignment(source, destination netip.AddrPort, interfaceIndex uint32) (TCAssignment, error) {
+	key, err := makeTCAssignKey(ProtocolUDP, source, destination, interfaceIndex)
 	if err != nil {
 		return TCAssignment{}, err
 	}
 	b.access.RLock()
 	defer b.access.RUnlock()
+	return b.readAssignmentLocked(key)
+}
+
+// Only TCP consumes setup metadata. Kernels without atomic consumption
+// leave it for bounded maintenance.
+func (b *TCBackend) readAssignmentLocked(key tcAssignKey) (TCAssignment, error) {
 	if b.runtime == nil {
 		return TCAssignment{}, errBackendClosed
 	}
+	var err error
 	var assignment TCAssignment
-	if remove && protocol == ProtocolTCP {
+	if key.Protocol == ProtocolTCP {
 		_, err = consumeMapElement(&b.flowStore.assignment.consumeMode, b.flowStore.assignment.mapFD,
 			unsafe.Pointer(&key), unsafe.Pointer(&assignment))
 	} else {
@@ -213,14 +242,6 @@ func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.A
 	assignment.NetworkGeneration &= networkGenerationMask
 	if assignment.NetworkGeneration != b.control.NetworkGeneration {
 		return TCAssignment{}, fmt.Errorf("%w: %w", ErrTCAssignmentStale, unix.ENOENT)
-	}
-	if remove && protocol != ProtocolTCP {
-		_ = deleteMap(b.flowStore.assignment.mapFD, unsafe.Pointer(&key))
-		if assignment.hasMirror(protocol) {
-			lookupKey := key
-			lookupKey.InterfaceIndex = 0
-			_ = deleteMap(b.flowStore.assignment.udpLookupFD, unsafe.Pointer(&lookupKey))
-		}
 	}
 	assignment.Path &^= tcPathNoMirror
 	return assignment, nil
@@ -253,13 +274,13 @@ func (b *TCBackend) lookupUnsettledAssignment(key tcAssignKey, assignment *TCAss
 	return unix.ENOENT
 }
 
-// RemoveAssignmentIfMatch releases one assignment only when its incarnation
+// ReleaseUDPAssignmentIfMatch releases one assignment only when its incarnation
 // still belongs to the closing session. The retirement claim fences the value
 // between the first lookup and the release. The record is not deleted here:
 // it is marked released and maintenance reclaims it after a quiet grace,
 // unless a new packet of the tuple republishes it first.
-func (b *TCBackend) RemoveAssignmentIfMatch(protocol uint8, source, destination netip.AddrPort, interfaceIndex uint32, expected TCAssignment) (bool, error) {
-	key, err := makeTCAssignKey(protocol, source, destination, interfaceIndex)
+func (b *TCBackend) ReleaseUDPAssignmentIfMatch(source, destination netip.AddrPort, interfaceIndex uint32, expected TCAssignment) (bool, error) {
+	key, err := makeTCAssignKey(ProtocolUDP, source, destination, interfaceIndex)
 	if err != nil {
 		return false, err
 	}

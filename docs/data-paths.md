@@ -255,6 +255,16 @@ The non-preallocated mirror map stays available for fallback.
 return routing. TCP SYN packets publish assignment metadata. Established
 ACK/data refresh return state without recreating consumed setup metadata.
 
+`AcceptTCP` reads the assignment and retains its return route under one
+network generation. The two map operations are separate. On failure close
+the connection, including when `ErrTCReturnRoute` reports a failed retain.
+Release a successful handle exactly once after the last write.
+
+Use `LookupUDPAssignment` for datagrams. Only a new or changed binding needs
+`AcquireUDPReturnRoute`, with the network generation from that assignment.
+Use `AcquireReplyRoute` for an alternate source. Release each handle once and
+call `ReleaseUDPAssignmentIfMatch` with the original publication at close.
+
 TCP accept uses atomic `LOOKUP_AND_DELETE` when the actual map command supports
 it. Unsupported commands select lookup-only retention for bounded maintenance;
 separate lookup and delete must not emulate atomic consumption. TCP consumption

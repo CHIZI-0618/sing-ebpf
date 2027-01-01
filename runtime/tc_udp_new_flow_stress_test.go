@@ -271,7 +271,7 @@ func TestTCIsolatedUDPNewFlowStressIntegration(t *testing.T) {
 	sessions := make(map[netip.AddrPort]*proxySession)
 	closeSession := func(client netip.AddrPort, session *proxySession) {
 		session.handle.Release()
-		_, _ = backend.RemoveAssignmentIfMatch(commonEBPF.ProtocolUDP, client, endpoint, 0, session.assignment)
+		_, _ = backend.ReleaseUDPAssignmentIfMatch(client, endpoint, 0, session.assignment)
 	}
 	var proxyGroup sync.WaitGroup
 	proxyGroup.Add(1)
@@ -294,7 +294,7 @@ func TestTCIsolatedUDPNewFlowStressIntegration(t *testing.T) {
 				continue
 			}
 			client = netip.AddrPortFrom(client.Addr().Unmap(), client.Port())
-			assignment, err := backend.LookupAssignment(commonEBPF.ProtocolUDP, client, endpoint, 0, false)
+			assignment, err := backend.LookupUDPAssignment(client, endpoint, 0)
 			if err != nil {
 				recordProxyError("assignment:" + errorClass(err))
 				continue
@@ -306,7 +306,7 @@ func TestTCIsolatedUDPNewFlowStressIntegration(t *testing.T) {
 					delete(sessions, client)
 					closeSession(client, session)
 				}
-				handle, err := backend.AcquireReturnRoute(commonEBPF.ProtocolUDP, client, endpoint)
+				handle, err := backend.AcquireUDPReturnRoute(client, endpoint, assignment.NetworkGeneration)
 				if err != nil {
 					sessionAccess.Unlock()
 					recordProxyError("return:" + errorClass(err))
@@ -584,10 +584,11 @@ func TestTCIsolatedUDPThroughputIntegration(t *testing.T) {
 				proxied.Add(1)
 				client = netip.AddrPortFrom(client.Addr().Unmap(), client.Port())
 				if _, loaded := routes.Load(client); !loaded {
-					if _, err = backend.LookupAssignment(commonEBPF.ProtocolUDP, client, endpoint, 0, false); err != nil {
+					assignment, err := backend.LookupUDPAssignment(client, endpoint, 0)
+					if err != nil {
 						continue
 					}
-					handle, err := backend.AcquireReturnRoute(commonEBPF.ProtocolUDP, client, endpoint)
+					handle, err := backend.AcquireUDPReturnRoute(client, endpoint, assignment.NetworkGeneration)
 					if err != nil {
 						continue
 					}
@@ -866,7 +867,7 @@ func TestTCIsolatedUDPUnpublishedDatagramIntegration(t *testing.T) {
 				t.Fatalf("the datagram did not reach the listener: %q err=%v", buffer[:count], err)
 			}
 			// It arrived without a record: the claim was in the way as intended.
-			if _, err = fixture.backend.LookupAssignment(commonEBPF.ProtocolUDP, client.LocalAddr().(*net.UDPAddr).AddrPort(), fixture.endpoint, 0, false); !errors.Is(err, commonEBPF.ErrTCAssignmentNotFound) {
+			if _, err = fixture.backend.LookupUDPAssignment(client.LocalAddr().(*net.UDPAddr).AddrPort(), fixture.endpoint, 0); !errors.Is(err, commonEBPF.ErrTCAssignmentNotFound) {
 				t.Fatalf("the claim did not hold the record back: %v", err)
 			}
 		})

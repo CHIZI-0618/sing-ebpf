@@ -565,7 +565,7 @@ func TestTCPrivateUDPMirrorTransitionIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		if step.release {
-			if ok, err := b.RemoveAssignmentIfMatch(ProtocolUDP, source, dest, 0, previous); err != nil || !ok {
+			if ok, err := b.ReleaseUDPAssignmentIfMatch(source, dest, 0, previous); err != nil || !ok {
 				t.Fatalf("step %d release=%v err=%v", i, ok, err)
 			}
 		}
@@ -573,7 +573,7 @@ func TestTCPrivateUDPMirrorTransitionIntegration(t *testing.T) {
 		if action != testTCActRedirect {
 			t.Fatalf("step %d action=%d", i, action)
 		}
-		current, err := b.LookupAssignment(ProtocolUDP, source, dest, 0, false)
+		current, err := b.LookupUDPAssignment(source, dest, 0)
 		if err != nil || current.Path != TCPathShared || current.SourceMACValid != 1 || (i > 0 && (current.Generation == previous.Generation) == step.release) {
 			t.Fatalf("step %d assignment=%+v previous=%+v err=%v", i, current, previous, err)
 		}

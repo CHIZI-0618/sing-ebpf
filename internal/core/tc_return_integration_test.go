@@ -29,11 +29,11 @@ func TestTCReturnRouteLifetimeIntegration(t *testing.T) {
 	if err = returnMap.Put(key, value); err != nil {
 		t.Fatal(err)
 	}
-	first, err := b.AcquireReturnRoute(ProtocolUDP, source, destination)
+	first, err := b.AcquireUDPReturnRoute(source, destination, b.control.NetworkGeneration)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := b.AcquireReturnRoute(ProtocolUDP, source, destination)
+	second, err := b.AcquireUDPReturnRoute(source, destination, b.control.NetworkGeneration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestTCReturnRouteLifetimeIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	foreign := &TCBackend{}
-	foreign.ReleaseReturnRoute(first)
+	foreign.releaseReturnRoute(first)
 	first.Release()
 	if b.flowStore.returns.references[second.reference] != 1 {
 		t.Fatal("wrong reference ownership/count")
@@ -78,7 +78,7 @@ func TestTCReturnRouteLifetimeIntegration(t *testing.T) {
 	if err = returnMap.Put(key, value); err != nil {
 		t.Fatal(err)
 	}
-	current, err := b.AcquireReturnRoute(ProtocolUDP, source, destination)
+	current, err := b.AcquireUDPReturnRoute(source, destination, b.control.NetworkGeneration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,8 @@ func testTCReleasedReturnRouteReclaim(t *testing.T, mode int32) {
 		return source, key
 	}
 	acquire := func(source netip.AddrPort) TCReturnHandle {
-		handle, err := b.AcquireReturnRoute(ProtocolTCP, source, destination)
+		key, _ := makeTCAssignKey(ProtocolTCP, destination, source, 0)
+		handle, err := b.acquireReturnRouteLocked(key)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -201,7 +202,7 @@ func TestTCReplyRouteHandover(t *testing.T) {
 				if err := m.Put(key, value); err != nil {
 					t.Fatal(err)
 				}
-				h, err := b.AcquireReturnRoute(ProtocolUDP, client, dst)
+				h, err := b.AcquireUDPReturnRoute(client, dst, network)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -213,6 +214,9 @@ func TestTCReplyRouteHandover(t *testing.T) {
 				t.Fatal(err)
 			}
 			second := publish(2)
+			if h, err := b.AcquireUDPReturnRoute(client, dst, 1); !errors.Is(err, ErrTCAssignmentStale) || h.IsValid() {
+				t.Fatalf("delayed binding retained new network: %v", err)
+			}
 			defer second.Release()
 			if h, err := b.AcquireReplyRoute(first, alias); !errors.Is(err, unix.ENOENT) || h.IsValid() {
 				t.Fatalf("old parent reused: %v", err)
