@@ -49,6 +49,29 @@ Treat a missing kernel capability and a removed Go API as separate cases.
   is conditional coverage. Exercise the applicable matrix or document the
   remaining gap. Measure allocations and bounded work on changed hot paths.
 
+## Self-bypass in consumers
+
+Protect outbound connections, peer discovery, NAT traversal and required
+server replies. Trace the socket that actually sends the packet. Prefer the
+consumer's shared dialer and listener, including upstream UDP open and egress
+callbacks used by Tailscale, NetBird and WireGuard. Keep protocol packages
+independent of the eBPF backend.
+
+Do not add protocol patches, kernel checks or configuration restrictions
+solely to coordinate overlapping transparent inbounds such as TProxy, TUN
+and eBPF. Their coexistence alone does not justify tracking every temporary
+reply socket. For a protocol-specific change, document a reproducible
+failure in a supported path, explain why shared hooks cannot own the socket
+and add a regression test. Recheck that exception when upstream changes.
+
+Preserve automatic kernel ownership and userspace fallback on Linux and
+Android. Test the selected path, including failed binds, port reuse,
+interface changes and teardown. Keep the original registration with the
+owner that can release it. Preserve raw UDP access and batch I/O. Treat
+map-pressure reclamation as a fallback when upstream offers no close hook.
+
+See [Self-bypass and process tracking](docs/data-paths.md#self-bypass-and-process-tracking).
+
 ## Repository map
 
 | Location | Responsibility |
