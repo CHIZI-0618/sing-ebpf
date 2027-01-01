@@ -606,6 +606,36 @@ owner map hits and misses in the verifier artifact. Compare like-for-like
 runs with benchstat. The lookup benchmark excludes hook execution and process
 metadata resolution. Use the sing-box workflow for the latter and UDP ingress.
 
+### Measuring UDP queues and reply sockets
+
+Run the first command in sing-ebpf and the second in sing-box with the
+matching library revision. Use the same benchmark fixtures on both sides
+of a comparison.
+
+```sh
+go test -tags with_ebpf -run '^$' -bench '^BenchmarkDeadlinePoolAcquireHit$' -benchmem -count=8 ./runtime
+go test -tags with_ebpf -run '^$' -bench '^Benchmark(TCReplyBatch|UDPNATBatchRead)$' -benchmem -count=8 ./protocol/ebpf
+```
+
+The pool benchmark borrows a cached value with an empty callback.
+The reply benchmark checks bindings, groups replies by source and borrows
+warm sockets. A discard writer excludes socket I/O. The read benchmark
+enqueues and drains a batch on a reused connection. Compare allocations
+per batch at the same packet and source counts. Include a single packet,
+a full batch and replies from multiple sources.
+
+Alternate baseline and candidate binaries on the same device. Check the
+observed peer address or port to confirm interception. Record process CPU
+per completed exchange, throughput, tail latency and loss independently of
+the microbenchmarks. Collect CPU profiles, allocation deltas and traces in
+separate runs. A post-run RSS sample cannot establish peak memory use.
+
+For TC packet writes, inspect the loaded program with
+`bpftool prog dump xlated`. Direct writes can insert a cloned-skb check and
+a failure exit before the first policy decision. Exercise bypass traffic
+as well as redirected packets. A faster program test on an uncloned packet
+does not establish equivalent behavior on cloned packets.
+
 ### Measuring the socket assignment path
 
 Run `BenchmarkTCIngress` in a private network namespace. New flows use unique
