@@ -19,14 +19,3 @@ type RuntimeState struct {
 	ProgramsError error
 	MapOccupancy  MapOccupancyReport
 }
-
-// InspectRuntimeState enumerates active sing-ebpf programs and maps without
-// attaching, detaching, or otherwise changing the running data paths.
-func InspectRuntimeState() RuntimeState {
-	programs, err := probeActivePrograms()
-	return RuntimeState{
-		Programs:      programs,
-		ProgramsError: err,
-		MapOccupancy:  InspectMapOccupancy(),
-	}
-}

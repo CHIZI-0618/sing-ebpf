@@ -5,9 +5,7 @@ package core
 import (
 	"context"
 	"errors"
-	"os"
 	"sort"
-	"strings"
 	"time"
 
 	CiliumEBPF "github.com/cilium/ebpf"
@@ -154,82 +152,6 @@ type MapOccupancyReport struct {
 	Error  string         `json:"error,omitempty"`
 }
 
-// InspectMapOccupancy enumerates visible maps with the sing-ebpf name prefix.
-// Without a runtime owner it intentionally leaves semantic classification
-// unknown; map names are never used to infer health.
-// It is deliberately an on-demand operation: callers should invoke it from a
-// user-facing diagnostic command, never from a watchdog or data-plane path.
-func InspectMapOccupancy() MapOccupancyReport {
-	ctx, cancel := context.WithTimeout(context.Background(), mapInspectionTimeout)
-	defer cancel()
-	budget := newMapInspectionBudget(ctx)
-	report := MapOccupancyReport{Status: "pass", Maps: make([]MapOccupancy, 0)}
-	type observedMap struct {
-		id   CiliumEBPF.MapID
-		info *CiliumEBPF.MapInfo
-	}
-	var observed []observedMap
-	var countIDs []CiliumEBPF.MapID
-	var id CiliumEBPF.MapID
-	for {
-		if err := ctx.Err(); err != nil {
-			report.Error = err.Error()
-			report.Status = "unknown"
-			break
-		}
-		next, err := CiliumEBPF.MapGetNextID(id)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				break
-			}
-			report.Error = err.Error()
-			report.Status = "unknown"
-			break
-		}
-		id = next
-		m, err := CiliumEBPF.NewMapFromID(id)
-		if err != nil {
-			continue
-		}
-		info, infoErr := m.Info()
-		if infoErr != nil || info == nil || !strings.HasPrefix(info.Name, "sb_") {
-			_ = m.Close()
-			continue
-		}
-		_ = m.Close()
-		observed = append(observed, observedMap{id: id, info: info})
-		if kernelCountSupported(info.Type) {
-			countIDs = append(countIDs, id)
-		}
-	}
-	if report.Error == "" {
-		var err error
-		budget.kernelCounts, err = readKernelMapCounts(ctx, countIDs)
-		if err != nil {
-			budget.counterFallback = "kernel_count_unavailable"
-		}
-	}
-	for _, item := range observed {
-		m, err := CiliumEBPF.NewMapFromID(item.id)
-		if err != nil {
-			continue
-		}
-		report.Maps = append(report.Maps, inspectMapOccupancyBudget(m, item.id, item.info, mapMetadata{}, budget))
-		_ = m.Close()
-	}
-	sort.Slice(report.Maps, func(i, j int) bool { return report.Maps[i].Name < report.Maps[j].Name })
-	if report.Error == "" {
-		report.Status = mapOccupancyStatus(report.Maps)
-	}
-	return report
-}
-
-func inspectMapOccupancy(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *CiliumEBPF.MapInfo, metadata mapMetadata) MapOccupancy {
-	ctx, cancel := context.WithTimeout(context.Background(), mapInspectionTimeout)
-	defer cancel()
-	return inspectMapOccupancyBudget(m, id, info, metadata, newMapInspectionBudget(ctx))
-}
-
 func inspectMapOccupancyBudget(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *CiliumEBPF.MapInfo, metadata mapMetadata, budget *mapInspectionBudget) MapOccupancy {
 	metadata = metadata.normalized()
 	item := MapOccupancy{ID: id, Name: info.Name, Category: metadata.category, Type: info.Type.String(),
@@ -340,22 +262,6 @@ func (b *mapInspectionBudget) check() error {
 		return errMapInspectionBudget
 	}
 	return nil
-}
-
-func countMapKeys(m *CiliumEBPF.Map, keySize uint32, maxEntries uint32) (uint32, error) {
-	entries, _, err := inspectMapEntries(m, keySize, maxEntries, mapValueUnknown)
-	return entries, err
-}
-
-func inspectMapEntries(
-	m *CiliumEBPF.Map,
-	keySize uint32,
-	maxEntries uint32,
-	valueKind mapValueKind,
-) (uint32, []MapEntryCount, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), mapInspectionTimeout)
-	defer cancel()
-	return inspectMapEntriesBudget(m, keySize, maxEntries, valueKind, newMapInspectionBudget(ctx))
 }
 
 func inspectMapEntriesBudget(m *CiliumEBPF.Map, keySize, maxEntries uint32, valueKind mapValueKind, budget *mapInspectionBudget) (uint32, []MapEntryCount, error) {

@@ -176,19 +176,6 @@ func CompactSharedPacketRewriteMapCapacity() SharedPacketRewriteMapCapacity {
 	return core.CompactSharedPacketRewriteMapCapacity()
 }
 
-// InspectMapOccupancy performs a one-shot inspection of maps owned by
-// sing-ebpf. It does not start a background scan or affect active datapaths.
-func InspectMapOccupancy() MapOccupancyReport {
-	return core.InspectMapOccupancy()
-}
-
-// InspectRuntimeState performs a one-shot inspection of active sing-ebpf
-// programs and maps. It does not start a background scan or affect active
-// data paths.
-func InspectRuntimeState() RuntimeState {
-	return core.InspectRuntimeState()
-}
-
 func CompactCgroupMapCapacity() CgroupMapCapacity {
 	return core.CompactCgroupMapCapacity()
 }

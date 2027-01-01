@@ -589,53 +589,6 @@ func probeBPFJIT(report *KernelProbeReport) {
 		"The kernel reports bpf_jit_enable="+value+".")
 }
 
-func probeActivePrograms() ([]RuntimeProgram, error) {
-	var programs []RuntimeProgram
-	var current CiliumEBPF.ProgramID
-	for {
-		next, err := CiliumEBPF.ProgramGetNextID(current)
-		if errors.Is(err, os.ErrNotExist) {
-			return programs, nil
-		}
-		if err != nil {
-			return programs, err
-		}
-		current = next
-		program, err := CiliumEBPF.NewProgramFromID(next)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return programs, err
-		}
-		info, infoErr := program.Info()
-		program.Close()
-		if infoErr != nil {
-			return programs, infoErr
-		}
-		if !isSingEBPFProgramName(info.Name) {
-			continue
-		}
-		mapIDs, _ := info.MapIDs()
-		programs = append(programs, RuntimeProgram{
-			ID:       next,
-			Name:     info.Name,
-			Type:     info.Type,
-			MapCount: len(mapIDs),
-			MapIDs:   mapIDs,
-		})
-	}
-}
-
-func isSingEBPFProgramName(name string) bool {
-	for _, prefix := range []string{"sb_tc_", "sb_ebpf_", "sb_share_", "sb_icmp_", "sb_self_", "sb_proc_"} {
-		if strings.HasPrefix(name, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
 func parseKernelProbeNetwork(configured []string) (bool, bool, []string, error) {
 	if len(configured) == 0 {
 		configured = []string{"tcp", "udp"}

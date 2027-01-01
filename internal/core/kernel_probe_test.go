@@ -335,21 +335,3 @@ func TestValidateProbeSharedFraming(t *testing.T) {
 		t.Fatal("socket_assign accepted unsupported framing")
 	}
 }
-
-func TestSingEBPFProgramNames(t *testing.T) {
-	for _, name := range []string{
-		kernelProgramNameTCLocalEthernet,
-		kernelProgramNameCgroupConnect4,
-		kernelProgramNameSharedIngress,
-		kernelProgramNameICMPLocalEthernet,
-		kernelProgramNameSelfCreate,
-		kernelProgramNameProcessConnect4,
-	} {
-		if !isSingEBPFProgramName(name) {
-			t.Fatalf("sing-ebpf eBPF program was not recognized: %s", name)
-		}
-	}
-	if isSingEBPFProgramName("unrelated_bpf") {
-		t.Fatal("unrelated BPF program was recognized")
-	}
-}

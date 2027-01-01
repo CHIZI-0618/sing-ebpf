@@ -401,5 +401,5 @@ two-second cleanup grace.
 
 `RuntimeResources` snapshots resource IDs from owners.
 `InspectRuntimeResourcesContext` reads only those IDs and reports shutdown races
-as unavailable, not empty. Global name inspection is a standalone debugging
-tool, never proof of inbound ownership. IDs are metadata, not closeable handles.
+as unavailable. Matching a program or map name cannot establish ownership.
+The snapshot carries metadata and gives callers no handles to close.

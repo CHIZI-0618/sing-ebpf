@@ -117,12 +117,14 @@ func TestInspectMapOccupancyCountsKeys(t *testing.T) {
 				t.Skip("kernel does not report map IDs")
 			}
 
-			count, err := countMapKeys(m, info.KeySize, info.MaxEntries)
+			count, _, err := inspectMapEntriesBudget(m, info.KeySize, info.MaxEntries, mapValueUnknown, newMapInspectionBudget(t.Context()))
 			if err != nil || count != entries {
-				t.Fatalf("countMapKeys = %d, %v; want %d, nil", count, err, entries)
+				t.Fatalf("entry count = %d, %v; want %d, nil", count, err, entries)
 			}
 
-			report := InspectMapOccupancy()
+			var resources RuntimeResources
+			resources.add(nil, map[string]*CiliumEBPF.Map{"test": m}, nil)
+			report := InspectRuntimeResourcesContext(t.Context(), resources).MapOccupancy
 			for _, item := range report.Maps {
 				if item.ID != id {
 					continue
@@ -150,9 +152,9 @@ func TestCountMapKeysEmptyMap(t *testing.T) {
 		t.Fatalf("create map: %v", err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	count, err := countMapKeys(m, 4, 8)
+	count, _, err := inspectMapEntriesBudget(m, 4, 8, mapValueUnknown, newMapInspectionBudget(t.Context()))
 	if err != nil || count != 0 {
-		t.Fatalf("countMapKeys = %d, %v; want 0, nil", count, err)
+		t.Fatalf("entry count = %d, %v; want 0, nil", count, err)
 	}
 }
 
@@ -201,4 +203,10 @@ func TestInspectSocketMetadataBreakdown(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("missing entry groups: %+v", want)
 	}
+}
+
+func inspectMapOccupancy(m *CiliumEBPF.Map, id CiliumEBPF.MapID, info *CiliumEBPF.MapInfo, metadata mapMetadata) MapOccupancy {
+	ctx, cancel := context.WithTimeout(context.Background(), mapInspectionTimeout)
+	defer cancel()
+	return inspectMapOccupancyBudget(m, id, info, metadata, newMapInspectionBudget(ctx))
 }

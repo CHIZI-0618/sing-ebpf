@@ -198,8 +198,9 @@ func InspectRuntimeResourcesContext(ctx context.Context, owners ...RuntimeResour
 	if resources.Error != nil {
 		state.MapOccupancy.Error = resources.Error.Error()
 	}
-	for _, program := range resources.Programs {
-		state.Programs = append(state.Programs, program)
+	state.Programs = resources.Programs
+	if len(resources.Maps) > 0 {
+		state.MapOccupancy.Maps = make([]MapOccupancy, 0, len(resources.Maps))
 	}
 	for _, resource := range resources.Maps {
 		m, err := CiliumEBPF.NewMapFromID(resource.ID)
