@@ -31,7 +31,7 @@ func (b *TCBackend) UpdateSharedDestinationDecisions(decisions []CIDRDecision) (
 
 func (b *TCBackend) updateDestinationCIDRPolicy(policy dualStackCIDRPrefixes, shared bool) (bool, error) {
 	if len(policy.ipv4) > maxDestinationCIDRPolicyEntries || len(policy.ipv6) > maxDestinationCIDRPolicyEntries {
-		return false, E.New("TC eBPF bypass CIDR policy exceeds map capacity")
+		return false, E.Cause(ErrPolicyCapacity, "TC eBPF bypass CIDR")
 	}
 	if err := checkLPMTriePolicyCompatibility("TC eBPF bypass CIDR", len(policy.ipv4)+len(policy.ipv6)); err != nil {
 		return false, err

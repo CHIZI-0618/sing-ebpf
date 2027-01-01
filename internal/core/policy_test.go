@@ -275,3 +275,11 @@ func uidMatchesPrefixes(uid uint32, entries []uidLPMKey) bool {
 	}
 	return false
 }
+
+func TestReserveCIDRSlots(t *testing.T) {
+	old := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/16"), netip.MustParsePrefix("192.0.2.0/24")}
+	next := []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16"), netip.MustParsePrefix("192.0.0.0/16")}
+	if reserveCIDRSlots(slices.Clone(old), next, 2) || !reserveCIDRSlots(old, next, 1) || old[0].String() != "172.16.0.0/16" {
+		t.Fatal(old)
+	}
+}

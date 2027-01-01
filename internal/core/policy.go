@@ -19,6 +19,8 @@ const (
 	maxHostAddressPolicyEntries     = 4096
 )
 
+var ErrPolicyCapacity = E.New("eBPF policy exceeds map capacity")
+
 type uidLPMKey struct {
 	PrefixLength uint32
 	UID          [4]byte
@@ -186,25 +188,44 @@ func compileCIDRPrefixes(prefixes []netip.Prefix) ([]netip.Prefix, []netip.Prefi
 	return ipv4Set.Prefixes(), ipv6Set.Prefixes(), nil
 }
 
-func destinationCIDRPolicyDelta(
-	currentPrefixes []netip.Prefix,
-	nextPrefixes []netip.Prefix,
-) (additions []netip.Prefix, removals []netip.Prefix) {
-	currentSet := make(map[netip.Prefix]struct{}, len(currentPrefixes))
-	for _, prefix := range currentPrefixes {
-		currentSet[prefix] = struct{}{}
-	}
-	nextSet := make(map[netip.Prefix]struct{}, len(nextPrefixes))
-	for _, prefix := range nextPrefixes {
-		nextSet[prefix] = struct{}{}
-		if _, loaded := currentSet[prefix]; !loaded {
-			additions = append(additions, prefix)
+// Both inputs are canonical, disjoint within each family and ordered by
+// address (IPSet.Prefixes or compileHostPrefixes). Keep the delta ordered.
+func destinationCIDRPolicyDelta(current, next []netip.Prefix) (additions, removals []netip.Prefix) {
+	for len(current) > 0 && len(next) > 0 {
+		switch current[0].Addr().Compare(next[0].Addr()) {
+		case -1:
+			removals = append(removals, current[0])
+			current = current[1:]
+		case 1:
+			additions = append(additions, next[0])
+			next = next[1:]
+		default:
+			if current[0] != next[0] {
+				removals = append(removals, current[0])
+				additions = append(additions, next[0])
+			}
+			current, next = current[1:], next[1:]
 		}
 	}
-	for _, prefix := range currentPrefixes {
-		if _, loaded := nextSet[prefix]; !loaded {
-			removals = append(removals, prefix)
+	return append(additions, next...), append(removals, current...)
+}
+
+// Move only obsolete, disjoint prefixes to the front. Removing a covering
+// prefix before its replacements are present could expose a selected drop.
+func reserveCIDRSlots(removals, next []netip.Prefix, needed int) bool {
+	n := 0
+	for index, old := range removals {
+		for len(next) > 0 && next[0].Addr().Less(old.Addr()) && !next[0].Contains(old.Addr()) {
+			next = next[1:]
+		}
+		if len(next) != 0 && next[0].Overlaps(old) {
+			continue
+		}
+		removals[n], removals[index] = old, removals[n]
+		n++
+		if n == needed {
+			return true
 		}
 	}
-	return additions, removals
+	return false
 }

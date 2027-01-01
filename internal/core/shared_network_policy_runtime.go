@@ -97,7 +97,7 @@ func (b *SharedPacketRewriteBackend) updateDestinationCIDRPolicy(policy dualStac
 		return false, err
 	}
 	if len(ipv4) > maxDestinationCIDRPolicyEntries || len(ipv6) > maxDestinationCIDRPolicyEntries {
-		return false, E.New("shared-network bypass CIDR policy exceeds eBPF map capacity")
+		return false, E.Cause(ErrPolicyCapacity, "shared-network bypass CIDR")
 	}
 	if b == nil {
 		return false, errBackendClosed

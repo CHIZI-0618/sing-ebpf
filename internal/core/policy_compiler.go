@@ -98,7 +98,7 @@ func compileActionScope(scope ActionScope, name string) (compiledActionScope, er
 		}
 		ipv4, ipv6, err := compileCIDRPrefixes(prefixes)
 		if len(ipv4) > maxDestinationCIDRPolicyEntries || len(ipv6) > maxDestinationCIDRPolicyEntries {
-			return dualStackCIDRPrefixes{}, E.New(name, " CIDR policy exceeds map capacity")
+			return dualStackCIDRPrefixes{}, E.Cause(ErrPolicyCapacity, name, " CIDR")
 		}
 		return dualStackCIDRPrefixes{ipv4, ipv6}, err
 	}
@@ -139,6 +139,10 @@ func compileActionScope(scope ActionScope, name string) (compiledActionScope, er
 	}
 	result.includeSourceMAC = canonicalizeMACAddresses(result.includeSourceMAC)
 	result.excludeSourceMAC = canonicalizeMACAddresses(result.excludeSourceMAC)
+	if max(len(result.includeSource.ipv4), len(result.includeSource.ipv6), len(result.excludeSource.ipv4), len(result.excludeSource.ipv6)) > maxSharedSourceCIDRPolicyEntries ||
+		max(len(result.includeSourceMAC), len(result.excludeSourceMAC)) > maxSharedSourceMACPolicyEntries {
+		return result, E.Cause(ErrPolicyCapacity, name, " source")
+	}
 	ports := make(map[tcPortKey]uint8)
 	for _, rule := range scope.DestinationPort {
 		if rule.Port == 0 || !rule.Action.Valid() || (rule.Protocol != ProtocolTCP && rule.Protocol != ProtocolUDP) {

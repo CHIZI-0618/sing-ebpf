@@ -45,7 +45,7 @@ func (b *CgroupBackend) updateDestinationCIDRPolicy(policy dualStackCIDRPrefixes
 		return false, errBackendClosed
 	}
 	if len(policy.ipv4) > maxDestinationCIDRPolicyEntries || len(policy.ipv6) > maxDestinationCIDRPolicyEntries {
-		return false, E.New("eBPF cgroup bypass CIDR policy exceeds map capacity")
+		return false, E.Cause(ErrPolicyCapacity, "eBPF cgroup bypass CIDR")
 	}
 	if err := checkLPMTriePolicyCompatibility("eBPF cgroup bypass CIDR", len(policy.ipv4)+len(policy.ipv6)); err != nil {
 		return false, err

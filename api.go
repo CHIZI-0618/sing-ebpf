@@ -146,6 +146,10 @@ const (
 	KernelProbePerformance = core.KernelProbePerformance
 )
 
+// ErrPolicyCapacity identifies a policy or safe CIDR transition that cannot
+// fit in the available maps. Match with errors.Is.
+var ErrPolicyCapacity = core.ErrPolicyCapacity
+
 // ErrCgroupHookOccupied is matched with errors.Is when a cgroup attachment is
 // refused because the hook already holds a program in single-program mode.
 // The error text names the programs currently attached to that hook and why

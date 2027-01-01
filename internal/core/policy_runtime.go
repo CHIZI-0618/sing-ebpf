@@ -197,11 +197,39 @@ func replaceCIDRPolicyMap(mapInstance *CiliumEBPF.Map, current, next []netip.Pre
 	if mapInstance == nil {
 		return errBackendClosed
 	}
+	capacity := int(mapInstance.MaxEntries())
+	if len(next) > capacity {
+		return ErrPolicyCapacity
+	}
+	needed := len(current) + len(additions) - capacity
+	if needed <= 0 {
+		return applyCIDRDelta(mapInstance, additions, removals)
+	}
+	if !reserveCIDRSlots(removals, next, needed) {
+		return E.Cause(ErrPolicyCapacity, "overlapping CIDR transition")
+	}
+	// Undo the inner changes first, freeing the slots needed to restore
+	// the early deletions. Never enlarge the map or split a live covering rule.
+	early := removals[:needed]
+	count, err := deleteCIDRMapEntries(mapInstance, early)
+	if count > uint32(needed) {
+		return policyUpdateError(E.New("invalid eBPF batch delete count: ", count), rollbackCIDRPolicyMap(mapInstance, nil, early))
+	}
+	if err == nil {
+		err = applyCIDRDelta(mapInstance, additions, removals[needed:])
+	}
+	if err != nil {
+		return policyUpdateError(err, rollbackCIDRPolicyMap(mapInstance, nil, early[:count]))
+	}
+	return nil
+}
+
+func applyCIDRDelta(mapInstance *CiliumEBPF.Map, additions, removals []netip.Prefix) error {
 	value := uint8(1)
-	added := make([]netip.Prefix, 0, len(additions))
+	added := additions[:0]
 	processed, err := updateCIDRMapEntries(mapInstance, additions, bpfNoExist)
 	if processed > uint32(len(additions)) {
-		return E.New("invalid eBPF batch update count: ", processed)
+		return policyUpdateError(E.New("invalid eBPF batch update count: ", processed), E.New("unknown CIDR map state"))
 	}
 	added = append(added, additions[:processed]...)
 	if err != nil {
@@ -219,10 +247,10 @@ func replaceCIDRPolicyMap(mapInstance *CiliumEBPF.Map, current, next []netip.Pre
 			added = append(added, prefix)
 		}
 	}
-	removed := make([]netip.Prefix, 0, len(removals))
+	removed := removals[:0]
 	processed, err = deleteCIDRMapEntries(mapInstance, removals)
 	if processed > uint32(len(removals)) {
-		return E.New("invalid eBPF batch delete count: ", processed)
+		return policyUpdateError(E.New("invalid eBPF batch delete count: ", processed), E.New("unknown CIDR map state"))
 	}
 	removed = append(removed, removals[:processed]...)
 	if err != nil {
