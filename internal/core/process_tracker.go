@@ -47,6 +47,8 @@ type ProcessTrackerConfig struct {
 	MetadataMap  *CiliumEBPF.Map
 }
 
+// ProcessSocketOwner identifies the last process to operate on a socket.
+// ProcessID is zero when a kernel TGID cannot be used as a local PID.
 type ProcessSocketOwner struct {
 	ProcessID uint32
 	UserID    uint32
@@ -79,6 +81,7 @@ type ProcessTracker struct {
 	programs            []*CiliumEBPF.Program
 	links               []cgroupProgramLink
 	releaseCleanup      bool
+	nestedPIDNamespace  bool
 }
 
 func AttachProcessTracker(config ProcessTrackerConfig) (*ProcessTracker, error) {
@@ -118,8 +121,9 @@ func AttachProcessTracker(config ProcessTrackerConfig) (*ProcessTracker, error) 
 		return nil, err
 	}
 	tracker := &ProcessTracker{
-		owners: owners,
-		stats:  stats,
+		nestedPIDNamespace: inNestedPIDNamespace(),
+		owners:             owners,
+		stats:              stats,
 	}
 	if len(uidEntries) > 0 || defaultBypass {
 		if err = checkLPMTriePolicyCompatibility("eBPF process UID policy", len(uidEntries)); err != nil {
@@ -427,6 +431,11 @@ func (t *ProcessTracker) LookupOwner(socketCookie uint64) (ProcessSocketOwner, e
 			return ProcessSocketOwner{}, errProcessOwnerMissing
 		}
 		return ProcessSocketOwner{}, err
+	}
+	// bpf_get_current_pid_tgid returns the initial namespace TGID.
+	// A local process with the same number may be entirely unrelated.
+	if t.nestedPIDNamespace {
+		owner.ProcessID = 0
 	}
 	return owner, nil
 }

@@ -356,7 +356,10 @@ cleanup. Capture cleanup while the FD is live. Consumers retain failed-dial,
 parallel-dial, lazy/TFO and external-listener ownership semantics.
 
 The optional process tracker records cookie/PID/UID through root-cgroup address
-hooks. It accepts final UID actions. Its release hook cleans owner and policy
+hooks. The kernel records a TGID in the initial PID namespace. In a known
+nested PID namespace, `LookupOwner` returns a zero process ID and retains the
+UID. Consumers that need a path must resolve the socket in their own namespace.
+The tracker accepts final UID actions. Its release hook cleans owner and policy
 metadata, including application sockets outside a narrower self-bypass cgroup.
 Without release coverage, owner lookup remains bounded by LRU. Shared socket
 metadata is a non-evicting HASH; it is not an LRU cache. CIDR bypass does not

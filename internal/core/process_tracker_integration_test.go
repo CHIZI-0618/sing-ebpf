@@ -44,6 +44,21 @@ func TestProcessTrackerMetadataAdmissionFailureIntegration(t *testing.T) {
 	if err = unix.Connect(fd, &unix.SockaddrInet4{Port: 1, Addr: [4]byte{127, 0, 0, 1}}); err != nil && !errors.Is(err, unix.ECONNREFUSED) {
 		t.Fatal(err)
 	}
+	cookie, err := unix.GetsockoptUint64(fd, unix.SOL_SOCKET, unix.SO_COOKIE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := tracker.LookupOwner(cookie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPID := uint32(os.Getpid())
+	if inNestedPIDNamespace() {
+		wantPID = 0
+	}
+	if owner.ProcessID != wantPID || owner.UserID != uint32(os.Getuid()) {
+		t.Fatalf("owner %+v, want PID %d, UID %d", owner, wantPID, os.Getuid())
+	}
 	stats, err := tracker.Stats()
 	if err != nil {
 		t.Fatal(err)
@@ -189,6 +204,32 @@ func assertProcessTrackerSocketReleased(t *testing.T, tracker *ProcessTracker, m
 			t.Fatalf("closed socket retained (family=%d kind=%d): owner=%v metadata=%v value=%d", family, kind, ownerErr, metadataErr, value)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestProcessTrackerOwnerNamespaceIntegration(t *testing.T) {
+	requireEBPFIntegration(t, "check process IDs across PID namespaces")
+	owners, err := CiliumEBPF.NewMap(&CiliumEBPF.MapSpec{Type: CiliumEBPF.LRUHash, KeySize: 8, ValueSize: 8, MaxEntries: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owners.Close()
+	raw := ProcessSocketOwner{ProcessID: 42, UserID: 1001}
+	if err = owners.Put(uint64(7), raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, nested := range []bool{false, true} {
+		tracker := &ProcessTracker{owners: owners, nestedPIDNamespace: nested}
+		want := raw
+		if nested {
+			want.ProcessID = 0
+		}
+		if got, err := tracker.LookupOwner(7); err != nil || got != want {
+			t.Fatalf("nested=%v: got %+v, %v; want %+v", nested, got, err, want)
+		}
+		if _, err := tracker.LookupOwner(8); !errors.Is(err, CiliumEBPF.ErrKeyNotExist) || !errors.Is(err, unix.ENOENT) {
+			t.Fatalf("missing owner: %v", err)
+		}
 	}
 }
 
