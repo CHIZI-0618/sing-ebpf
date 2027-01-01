@@ -99,6 +99,8 @@ func BindSocketConn(registry SocketRegistry, conn net.Conn) net.Conn {
 	return &registeredConn{Conn: conn, raw: raw, cleanup: SocketCleanup(registry, raw)}
 }
 
+// BindSocketPacketConn couples cleanup for an already registered packet socket
+// to Close. Use RegisterPacketConnCleanup after binding a new socket.
 func BindSocketPacketConn(registry SocketRegistry, conn net.PacketConn) net.PacketConn {
 	if registry == nil || !registry.NeedsUserspaceUnregister() {
 		return conn

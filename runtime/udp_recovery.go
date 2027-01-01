@@ -266,6 +266,8 @@ const (
 	defaultUDPRecoveryPressureInterval = time.Second
 )
 
+// NewUDPRecoveryScheduler borrows the backend. The caller owns the release
+// event reader and must stop it before shutting down the scheduler.
 func NewUDPRecoveryScheduler(backend UDPRecoveryBackend, config UDPRecoverySchedule, hooks UDPRecoveryHooks) *UDPRecoveryScheduler {
 	if config.MaxIdle <= 0 {
 		config.MaxIdle = defaultUDPRecoveryMaxIdle
@@ -329,6 +331,7 @@ func (s *UDPRecoveryScheduler) Start(parent context.Context, eventDriven bool) b
 	return true
 }
 
+// Stop cancels and joins recovery work. Keep the backend alive until it returns.
 func (s *UDPRecoveryScheduler) Stop() {
 	if s == nil {
 		return

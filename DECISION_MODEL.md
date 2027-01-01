@@ -13,8 +13,8 @@ rule sets, private-address policy or package names.
 ## Policy inputs
 
 The public types and `CompileActionPolicy` are exposed by `api.go`; their
-implementation is in `internal/core/decision.go` and
-`internal/core/policy_compiler.go`.
+values are defined in `internal/policy/model.go`. See `internal/core/decision.go` and
+`internal/core/policy_compiler.go` for validation and compilation.
 
 | Scope | Match primitives |
 | --- | --- |
@@ -33,7 +33,8 @@ ranges; a deny-list consumer uses an intercept default and explicit pass ranges.
 ## Precedence
 
 Path-specific protocol, address-family, fragment, service-traffic and safety
-gates apply before policy. Self-bypass is part of those gates.
+gates apply before policy. These include self-bypass and any local mark
+exclusions. A force prefix cannot undo an earlier mark exclusion.
 
 Within the eligible traffic:
 
@@ -60,6 +61,11 @@ For an enabled ICMP echo responder, `CIDRDecision.EchoReply` limits answers to
 intercept destination prefixes carrying that flag. If none of a scope's
 intercept prefixes for an address family carries it, all intercept prefixes
 of that family are eligible. It is invalid on source or pass decisions.
+
+For example, with a TC selected-port drop, an excluded source still passes.
+A mandatory destination intercept wins over both. A normal destination pass
+also prevents the drop. See `ExampleCompileActionPolicy` in
+[the executable example](policy_example_test.go) for the input contract.
 
 ## Runtime updates
 

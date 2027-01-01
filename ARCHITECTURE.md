@@ -53,6 +53,29 @@ primitives may be reused, but packet-path logic is not routed through a common
 runtime abstraction. A new package is justified only when its dependencies can
 remain one-way and it removes a real ownership or semantic coupling.
 
+## Startup and rollback
+
+1. Compile policy, establish the self-bypass owner and create the listeners
+   required by the selected backend. For isolated delivery, create the
+   caller-owned namespace before opening its listeners.
+2. For cgroup, prepare the backend and call `Attach` once listeners are ready.
+   For TC, transfer the prepared backend to `runtime.NewTCRuntime`. For
+   shared rewrite, the runtime calls its backend factory on reconciliation.
+3. A failed TC startup with successful rollback returns no runtime. If rollback
+   also fails, retain the returned runtime and retry `Close`. See
+   [runtime construction](runtime/api.go) and [rollback tests](runtime).
+4. Quiesce new work and callbacks, join readers and maintenance, and release
+   per-flow handles before disposing of their owners. Keep the namespace
+   alive until the runtime and all its sockets have closed. A retained
+   owner with failed cleanup must remain reachable for retry.
+
+A [deadline pool](runtime/deadline_pool.go) lease protects against idle
+eviction only. `Reset` closes all values and permits reuse. `Close` closes
+all values and rejects new acquisitions. Both may invalidate outstanding
+leases, so coordinate borrowers first. `Stop` joins the sweeper separately.
+Creation and close callbacks run under pool locks and must not reenter.
+See [lease tests](runtime/deadline_pool_test.go).
+
 ## Data-plane ownership matrix
 
 | Path | Root package owns | `runtime` owns | Consumer owns |

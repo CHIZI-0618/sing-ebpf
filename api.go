@@ -179,6 +179,8 @@ type SelfBypass struct {
 	core.SelfBypassHandle
 }
 
+// NewSelfBypass creates a lazy socket registry. The owner must keep it alive
+// until all callers have released their registrations, then close it.
 func NewSelfBypass() (*SelfBypass, error) {
 	backend, err := core.NewSelfBypass()
 	if err != nil {
@@ -187,6 +189,7 @@ func NewSelfBypass() (*SelfBypass, error) {
 	return &SelfBypass{SelfBypassHandle: core.NewSelfBypassHandle(backend)}, nil
 }
 
+// NewSelfBypassWithCapacity selects the socket capacity for a lazy registry.
 func NewSelfBypassWithCapacity(capacity uint32) (*SelfBypass, error) {
 	backend, err := core.NewSelfBypassWithCapacity(capacity)
 	if err != nil {
@@ -248,6 +251,8 @@ func (b *SelfBypass) FallbackReason() string {
 	return core.UnwrapSelfBypass(b).FallbackReason()
 }
 
+// RegisterSocket publishes a live socket. Retain the returned registration
+// for rollback if binding or connecting subsequently fails.
 func (b *SelfBypass) RegisterSocket(rawConn syscall.RawConn) (SocketRegistration, error) {
 	if b == nil {
 		return core.UnwrapSelfBypass(nil).RegisterSocket(rawConn)
@@ -262,6 +267,7 @@ func (b *SelfBypass) SocketCookie(rawConn syscall.RawConn) (uint64, error) {
 	return core.UnwrapSelfBypass(b).SocketCookie(rawConn)
 }
 
+// UnregisterSocket removes the exact registration returned by RegisterSocket.
 func (b *SelfBypass) UnregisterSocket(registration SocketRegistration) error {
 	if b == nil {
 		return nil
@@ -304,6 +310,8 @@ type CgroupConfig struct {
 	SelfBypass   *SelfBypass
 }
 
+// PrepareCgroup prepares a caller-owned cgroup backend. Attach only after
+// listeners are ready. Close the backend even if attachment fails.
 func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 	return core.PrepareCgroupWithSelfBypass(core.CgroupConfig{
 		Path:         config.Path,
@@ -330,6 +338,8 @@ type ProcessTrackerConfig struct {
 	SelfBypass   *SelfBypass
 }
 
+// AttachProcessTracker installs process hooks with the supplied final UID
+// decisions. Keep the borrowed self-bypass registry alive until tracker shutdown.
 func AttachProcessTracker(config ProcessTrackerConfig) (*ProcessTracker, error) {
 	return core.AttachProcessTrackerWithSelfBypass(core.ProcessTrackerConfig{
 		EnableTCP:    config.EnableTCP,
@@ -371,6 +381,8 @@ type TCBackend struct {
 	core.TCBackendHandle
 }
 
+// PrepareTC loads the assignment backend without attaching interface hooks.
+// Close it unless ownership is transferred to a TC runtime.
 func PrepareTC(config TCConfig) (*TCBackend, error) {
 	backend, err := core.PrepareTCWithSelfBypass(core.TCConfig{
 		ListenerPort:       config.ListenerPort,
@@ -425,6 +437,8 @@ func (b *TCBackend) LookupAssignment(protocol uint8, source, destination netip.A
 	return core.UnwrapTCBackend(b).LookupAssignment(protocol, source, destination, interfaceIndex, remove)
 }
 
+// AcquireReturnRoute retains the reply route for a flow. Release the returned
+// handle once the session no longer needs the route.
 func (b *TCBackend) AcquireReturnRoute(protocol uint8, source, destination netip.AddrPort) (TCReturnHandle, error) {
 	return core.UnwrapTCBackend(b).AcquireReturnRoute(protocol, source, destination)
 }
@@ -433,10 +447,13 @@ func (b *TCBackend) AcquireReplyRoute(original TCReturnHandle, source netip.Addr
 	return core.UnwrapTCBackend(b).AcquireReplyRoute(original, source)
 }
 
+// ReleaseReturnRoute drops one reference. The route may survive for late replies.
 func (b *TCBackend) ReleaseReturnRoute(handle TCReturnHandle) {
 	core.UnwrapTCBackend(b).ReleaseReturnRoute(handle)
 }
 
+// RemoveAssignmentIfMatch guards retirement against tuple reuse by checking
+// the expected assignment. A replacement must survive stale cleanup.
 func (b *TCBackend) RemoveAssignmentIfMatch(protocol uint8, source, destination netip.AddrPort, interfaceIndex uint32, expected TCAssignment) (bool, error) {
 	return core.UnwrapTCBackend(b).RemoveAssignmentIfMatch(protocol, source, destination, interfaceIndex, expected)
 }
@@ -537,6 +554,8 @@ func (b *SharedPacketRewriteBackend) Selections() BackendSelections {
 	return core.UnwrapSharedPacketRewriteBackend(b).Selections()
 }
 
+// PrepareSharedPacketRewrite prepares a disabled rewrite backend. A successful
+// runtime factory transfers close ownership to the shared rewrite runtime.
 func PrepareSharedPacketRewrite(config SharedPacketRewriteConfig) (*SharedPacketRewriteBackend, error) {
 	backend, err := core.PrepareSharedPacketRewrite(config)
 	if err != nil {
@@ -715,11 +734,12 @@ func ReclaimCgroup(cgroupPath string) error { return core.ReclaimCgroup(cgroupPa
 // install, are never touched.
 func ReclaimRedirectRoutes() error { return core.ReclaimRedirectRoutes() }
 
-
 func ClassifyTCLinkFraming(encapsulation string, hardwareType int) TCLinkFraming {
 	return core.ClassifyTCLinkFraming(encapsulation, hardwareType)
 }
 
+// ProbeKernel checks capabilities and representative object loads without
+// attaching interception programs. Verify actual attachment during startup.
 func ProbeKernel(options KernelProbeOptions) (*KernelProbeReport, error) {
 	return core.ProbeKernel(options)
 }

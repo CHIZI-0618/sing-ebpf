@@ -106,10 +106,12 @@ func (r deadlinePoolRelease[K, V]) release() {
 	r.entry.inUse.Add(-1)
 }
 
+// Value returns the borrowed value. Finish using it before Release, Reset or Close.
 func (l *DeadlinePoolLease[V]) Value() V {
 	return l.value
 }
 
+// Release ends the lease once. It is safe to call again.
 func (l *DeadlinePoolLease[V]) Release() {
 	if l == nil {
 		return
@@ -117,6 +119,8 @@ func (l *DeadlinePoolLease[V]) Release() {
 	l.release.Do(l.entry.release)
 }
 
+// NewDeadlinePool creates a bounded pool without starting a sweeper. Capacity
+// and IdleTimeout must be positive. Callbacks must not reenter the pool.
 func NewDeadlinePool[K comparable, V any](config DeadlinePoolConfig[K, V]) *DeadlinePool[K, V] {
 	if config.Capacity <= 0 {
 		panic("deadline pool capacity must be positive")
@@ -147,6 +151,8 @@ func (p *DeadlinePool[K, V]) Snapshot() DeadlinePoolSnapshot {
 	}
 }
 
+// Acquire borrows a value until Release. At capacity it may evict an idle
+// entry or return ErrDeadlinePoolCapacity if all values are in use.
 func (p *DeadlinePool[K, V]) Acquire(key K, create func(K) (V, error)) (*DeadlinePoolLease[V], error) {
 	if p.closed.Load() {
 		return nil, ErrDeadlinePoolClosed
@@ -275,6 +281,7 @@ func (p *DeadlinePool[K, V]) evictOldestIdle() bool {
 	return false
 }
 
+// Start launches idle sweeping until cancellation or Stop.
 func (p *DeadlinePool[K, V]) Start(ctx context.Context) {
 	p.sweepAccess.Lock()
 	if p.sweepCancel != nil {
@@ -292,6 +299,7 @@ func (p *DeadlinePool[K, V]) Start(ctx context.Context) {
 	p.requestSweep()
 }
 
+// Stop joins the sweeper. Entries remain available until Reset or Close.
 func (p *DeadlinePool[K, V]) Stop() {
 	p.sweepAccess.Lock()
 	cancel := p.sweepCancel
@@ -401,6 +409,8 @@ func (p *DeadlinePool[K, V]) sweepIdleAt(now time.Time) (time.Time, bool) {
 	return next, !next.IsZero()
 }
 
+// Reset closes all entries, including leased values, and permits reuse.
+// Quiesce borrowers first.
 func (p *DeadlinePool[K, V]) Reset() error {
 	if p == nil || p.closed.Load() {
 		return nil
@@ -408,6 +418,8 @@ func (p *DeadlinePool[K, V]) Reset() error {
 	return p.closeValues()
 }
 
+// Close rejects new acquisitions and closes all entries without waiting for
+// leases. Stop the sweeper and quiesce borrowers separately.
 func (p *DeadlinePool[K, V]) Close() error {
 	if !p.closed.CompareAndSwap(false, true) {
 		return nil
