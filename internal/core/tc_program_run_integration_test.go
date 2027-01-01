@@ -489,7 +489,7 @@ func TestTCIsolatedReturnFailureClassificationIntegration(t *testing.T) {
 				"flow_missing": stats.ReturnFlowMissing, "generation_mismatch": stats.ReturnGenerationMismatch,
 				"fragment_missing": stats.ReturnFragmentMissing, "fragment_expired": stats.ReturnFragmentExpired,
 			}
-			if classified[reason] != 1 || stats.ReturnLookupFailures != 1 {
+			if classified[reason] != 1 || stats.ReturnFlowMissing+stats.ReturnGenerationMismatch+stats.ReturnFragmentMissing+stats.ReturnFragmentExpired != 1 {
 				t.Fatalf("return failure classified incorrectly: %+v", stats)
 			}
 		})

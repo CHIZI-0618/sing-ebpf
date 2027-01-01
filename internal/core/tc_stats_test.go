@@ -68,9 +68,6 @@ func TestTCStatsSumsPerCPUCounters(t *testing.T) {
 		stats.ReturnFragmentMissing != 7 || stats.ReturnFragmentExpired != 2 {
 		t.Fatalf("unexpected classified return failures: %+v", stats)
 	}
-	if stats.ReturnLookupFailures != 22 {
-		t.Fatalf("ReturnLookupFailures = %d, want 22", stats.ReturnLookupFailures)
-	}
 	if stats.SocketLookupFailures != 0 || stats.AssignmentUpdateFailures != 0 ||
 		stats.SharedFragmentPasses != 0 {
 		t.Fatalf("unexpected counters: %+v", stats)

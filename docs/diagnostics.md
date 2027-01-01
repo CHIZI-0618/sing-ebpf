@@ -177,8 +177,8 @@ selection rather than proving the effective backend unhealthy.
 Assignment and return occupancy have different lifetimes. Sampled peaks from
 maintenance can miss brief spikes and are not continuous high-water marks.
 Return lookup failures distinguish missing flow, network-generation mismatch,
-missing fragment and expired fragment; their aggregate is a sum, not an extra
-class or a packet-loss percentage.
+missing fragment and expired fragment. Sum the four counters only when a
+total is needed.
 
 Keep lightweight snapshots free of map enumeration and packet-path logging.
 Consumer-specific schema and counter encoding are described separately in the

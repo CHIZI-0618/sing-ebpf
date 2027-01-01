@@ -66,9 +66,6 @@ type TCStats struct {
 	ReturnGenerationMismatch uint64
 	ReturnFragmentMissing    uint64
 	ReturnFragmentExpired    uint64
-	// ReturnLookupFailures is the compatibility aggregate of all classified
-	// return lookup failures above.
-	ReturnLookupFailures uint64
 }
 
 // DefaultTCRoutingMark is used only by standalone backend tests and callers
@@ -490,7 +487,6 @@ func (b *TCBackend) Stats() (TCStats, error) {
 	if stats.ReturnFragmentExpired, err = read(tcStatReturnFragmentExpired); err != nil {
 		return TCStats{}, err
 	}
-	stats.ReturnLookupFailures = stats.ReturnFlowMissing + stats.ReturnGenerationMismatch + stats.ReturnFragmentMissing + stats.ReturnFragmentExpired
 	return stats, nil
 }
 

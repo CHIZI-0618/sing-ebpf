@@ -183,7 +183,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		t.Fatal(err)
 	}
 	defer backend.Close()
-	sockmapBackend := backend.TCPListenerLookupMode() == "sockmap"
+	sockmapBackend := backend.SelectionSnapshot().ListenerLookupMode == "sockmap"
 	raw, _ := tcp.(*net.TCPListener).SyscallConn()
 	var registerErr error
 	var listenerProtocol int
@@ -193,7 +193,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("TCP listener protocol=%d lookup=%s", listenerProtocol, backend.TCPListenerLookupMode())
+	t.Logf("TCP listener protocol=%d lookup=%s", listenerProtocol, backend.SelectionSnapshot().ListenerLookupMode)
 	if mptcp && listenerProtocol != unix.IPPROTO_MPTCP {
 		t.Skip("the kernel does not provide MPTCP listeners")
 	}
@@ -204,7 +204,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 	if sockmapBackend && !mptcp {
 		wantMode = "sockmap"
 	}
-	if mode := backend.TCPListenerLookupMode(); mode != wantMode {
+	if mode := backend.SelectionSnapshot().ListenerLookupMode; mode != wantMode {
 		t.Fatalf("listener lookup mode = %q, want %q", mode, wantMode)
 	}
 	udpRaw, err := udp.(*net.UDPConn).SyscallConn()
@@ -445,7 +445,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 		t.Fatalf("TCP request %q: %v", buffer[:11], err)
 	}
 	assignment, err = backend.LookupAssignment(commonEBPF.ProtocolTCP, netip.MustParseAddrPort(accepted.RemoteAddr().String()), netip.MustParseAddrPort(endpoint), 0, false)
-	switch selection := backend.Selections()["tcp_assignment_consume"]; selection.Selected {
+	switch selection := backend.SelectionSnapshot().Selections["tcp_assignment_consume"]; selection.Selected {
 	case "lookup_and_delete":
 		if !errors.Is(err, unix.ENOENT) {
 			t.Fatalf("established TCP segments recreated the consumed assignment: %+v err=%v", assignment, err)
@@ -598,7 +598,7 @@ func testTCIsolatedRoundTrip(t *testing.T, rawIP, shared, ipv6, seeded, listener
 			t.Fatalf("%s large UDP return: bytes=%d err=%v", fault, count, err)
 		}
 	}
-	if stats, err := backend.Stats(); err != nil || stats.ReturnLookupFailures != 0 || stats.ReturnUpdateFailures != 0 || stats.ReturnConflicts != 0 {
+	if stats, err := backend.Stats(); err != nil || stats.ReturnFlowMissing|stats.ReturnGenerationMismatch|stats.ReturnFragmentMissing|stats.ReturnFragmentExpired != 0 || stats.ReturnUpdateFailures != 0 || stats.ReturnConflicts != 0 {
 		t.Fatalf("return stats=%+v err=%v", stats, err)
 	}
 	if err = d.Close(); err != nil || !d.IsClosed() {
