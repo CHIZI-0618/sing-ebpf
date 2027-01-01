@@ -400,6 +400,6 @@ Return handles pin live consumers. One-second activity hints have a minimum
 two-second cleanup grace.
 
 `RuntimeResources` snapshots resource IDs from owners.
-`InspectRuntimeResources` reads only those IDs and reports shutdown races
+`InspectRuntimeResourcesContext` reads only those IDs and reports shutdown races
 as unavailable, not empty. Global name inspection is a standalone debugging
 tool, never proof of inbound ownership. IDs are metadata, not closeable handles.

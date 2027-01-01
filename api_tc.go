@@ -81,11 +81,9 @@ func (b *TCBackend) RegisterTCPListener(ipv6 bool, fd int) error {
 	return core.UnwrapTCBackend(b).RegisterTCPListener(ipv6, fd)
 }
 
-func (b *TCBackend) Selections() BackendSelections {
-	return core.UnwrapTCBackend(b).Selections()
-}
-
-func (b *TCBackend) SelectionSnapshot() (BackendSelections, string, string, bool) {
+// SelectionSnapshot samples backend selections, listener modes and rebuild
+// state together. The data plane adds attachment and routing information.
+func (b *TCBackend) SelectionSnapshot() TCDiagnostics {
 	return core.UnwrapTCBackend(b).SelectionSnapshot()
 }
 
@@ -170,10 +168,6 @@ func (b *TCBackend) UpdateSharedDestinationDecisions(decisions []CIDRDecision) (
 	}
 	return backend.UpdateSharedDestinationDecisions(decisions)
 }
-func (b *TCBackend) TCPListenerLookupMode() string {
-	return core.UnwrapTCBackend(b).TCPListenerLookupMode()
-}
-
 func (b *TCBackend) UDPListenerLookupMode() string {
 	return core.UnwrapTCBackend(b).UDPListenerLookupMode()
 }

@@ -26,14 +26,14 @@ func TestSelfBypassFallbackAttemptsAreBoundedSnapshots(t *testing.T) {
 		bypass.recordFallbackAttemptLocked("cgroup_addr", "attach", "unavailable", errors.New(string(make([]byte, 512))))
 	}
 	diagnostics := bypass.Diagnostics()
-	if len(diagnostics.FallbackAttempts) != maxSelfBypassFallbackAttempts {
-		t.Fatalf("unbounded attempts: %d", len(diagnostics.FallbackAttempts))
+	if len(diagnostics.Selections["self_bypass"].FallbackAttempts) != maxSelfBypassFallbackAttempts {
+		t.Fatalf("unbounded attempts: %d", len(diagnostics.Selections["self_bypass"].FallbackAttempts))
 	}
-	if len(diagnostics.FallbackAttempts[0].Detail) > maxSelfBypassFallbackDetail+3 {
+	if len(diagnostics.Selections["self_bypass"].FallbackAttempts[0].Detail) > maxSelfBypassFallbackDetail+3 {
 		t.Fatal("unbounded failure detail")
 	}
-	diagnostics.FallbackAttempts[0].Reason = "changed"
-	if bypass.Diagnostics().FallbackAttempts[0].Reason != "unavailable" {
+	diagnostics.Selections["self_bypass"].FallbackAttempts[0].Reason = "changed"
+	if bypass.Diagnostics().Selections["self_bypass"].FallbackAttempts[0].Reason != "unavailable" {
 		t.Fatal("diagnostics mutated fallback history")
 	}
 }
@@ -491,7 +491,7 @@ func TestSelfBypassStorageFallbackRestoresCookieDiagnostics(t *testing.T) {
 	if diagnostics.VisibilityBackend != selfBypassVisibilityCookieHash ||
 		diagnostics.ProducerBackend != selfBypassProducerSocketCreate ||
 		diagnostics.CleanupBackend != selfBypassCleanupSocketRelease ||
-		diagnostics.FallbackReason != "tc_storage_object_load_failed" ||
+		diagnostics.Selections["self_bypass"].FallbackReason != "tc_storage_object_load_failed" ||
 		bypass.storageRequested {
 		t.Fatalf("storage fallback did not restore the cookie path: %+v", diagnostics)
 	}

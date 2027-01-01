@@ -131,11 +131,11 @@ func TestPreflightDoesNotAddFallbackHistory(t *testing.T) {
 	for _, stage := range []string{"helper_probe", "ownership", "owner", "path_detect"} {
 		b.recordFallbackAttemptLocked("candidate", stage, "not_available", nil)
 	}
-	if len(b.Diagnostics().FallbackAttempts) != 0 {
+	if len(b.Diagnostics().Selections["self_bypass"].FallbackAttempts) != 0 {
 		t.Fatal("preflight pollutes runtime history")
 	}
 	b.recordFallbackAttemptLocked("candidate", "map_create", "not_available", nil)
-	if len(b.Diagnostics().FallbackAttempts) != 1 {
+	if len(b.Diagnostics().Selections["self_bypass"].FallbackAttempts) != 1 {
 		t.Fatal("lost actual attempted fallback")
 	}
 }
@@ -223,7 +223,8 @@ func TestTCBackendTCPOnlyOmitsUDPLookupMode(t *testing.T) {
 		if mode := b.UDPListenerLookupMode(); mode != "" {
 			t.Fatalf("TCP-only UDPListenerLookupMode (udpListenerMap=%v) = %q, want empty", udpMap, mode)
 		}
-		selections, _, snapshotUDPMode, _ := b.SelectionSnapshot()
+		snapshot := b.SelectionSnapshot()
+		selections, snapshotUDPMode := snapshot.Selections, snapshot.UDPListenerLookupMode
 		if snapshotUDPMode != "" {
 			t.Fatalf("TCP-only SelectionSnapshot UDP mode (udpListenerMap=%v) = %q, want empty", udpMap, snapshotUDPMode)
 		}

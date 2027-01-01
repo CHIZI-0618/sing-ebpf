@@ -176,17 +176,16 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 			mode = "mixed"
 		}
 	}
-	listenerLookupMode := ""
-	udpListenerLookupMode := ""
-	udpListenerLookupFallback := ""
-	requiresRebuild := false
-	selections := make(core.BackendSelections)
+	var snapshot core.TCDiagnostics
 	if d.backend != nil {
-		selections, listenerLookupMode, udpListenerLookupMode, requiresRebuild = d.backend.SelectionSnapshot()
-		if selections == nil {
-			selections = make(core.BackendSelections)
-		}
+		snapshot = d.backend.SelectionSnapshot()
 	}
+	selections := snapshot.Selections
+	if selections == nil {
+		selections = make(core.BackendSelections)
+	}
+	udpListenerLookupMode := snapshot.UDPListenerLookupMode
+	udpListenerLookupFallback := ""
 	if d.delivery != nil {
 		udpListenerLookupMode = d.delivery.udpLookupMode
 		udpListenerLookupFallback = d.delivery.udpLookupFallback
@@ -218,7 +217,7 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 	return core.TCDiagnostics{
 		Selections:                selections,
 		NetworkInfo:               info,
-		ListenerLookupMode:        listenerLookupMode,
+		ListenerLookupMode:        snapshot.ListenerLookupMode,
 		UDPListenerLookupMode:     udpListenerLookupMode,
 		UDPListenerLookupFallback: udpListenerLookupFallback,
 		AttachmentMode:            mode,
@@ -226,7 +225,7 @@ func (d *tcDataPlane) TCDiagnostics() core.TCDiagnostics {
 		RetiredAttachmentCount:    len(d.retiredAttachments),
 		RetiredDeliveryCount:      len(d.retiredDeliveries),
 		Priority:                  d.priority,
-		RequiresRebuild:           requiresRebuild,
+		RequiresRebuild:           snapshot.RequiresRebuild,
 	}
 }
 

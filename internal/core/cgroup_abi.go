@@ -33,7 +33,6 @@ const (
 	udpFlowActionProxy                       = 1
 	udpFlowActionBypass                      = 2
 	MaxBypassMarks                           = 16
-	MaxCgroupBypassMarks                     = MaxBypassMarks
 )
 
 const (
@@ -80,7 +79,7 @@ type cgroupControl struct {
 	RedirectIPv6Prefix   [8]byte
 	SelfBypassTGID       uint32
 	BypassMarkCount      uint32
-	BypassMarks          [MaxCgroupBypassMarks]cgroupMarkMatch
+	BypassMarks          [MaxBypassMarks]cgroupMarkMatch
 }
 
 type udpPeerKey struct {

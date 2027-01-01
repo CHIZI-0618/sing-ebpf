@@ -29,7 +29,7 @@ func normalizeBypassMarks(rules []MarkMatch) ([]MarkMatch, error) {
 		seen[rule] = struct{}{}
 		normalized = append(normalized, rule)
 	}
-	if len(normalized) > MaxCgroupBypassMarks {
+	if len(normalized) > MaxBypassMarks {
 		return nil, E.New("eBPF bypass mark policy exceeds maximum entries: ", len(normalized), " > ", MaxBypassMarks)
 	}
 	return normalized, nil

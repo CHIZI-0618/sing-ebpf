@@ -161,10 +161,6 @@ func (b *ProcessTracker) RuntimeResources() (r RuntimeResources) {
 	return
 }
 
-func InspectRuntimeResources(owners ...RuntimeResources) RuntimeState {
-	return InspectRuntimeResourcesContext(context.Background(), owners...)
-}
-
 // InspectRuntimeResourcesContext bounds one request across all maps. A live
 // traversal is an observation, not an atomic snapshot of concurrent writers.
 func InspectRuntimeResourcesContext(ctx context.Context, owners ...RuntimeResources) RuntimeState {

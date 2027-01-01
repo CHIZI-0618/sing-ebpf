@@ -52,7 +52,7 @@ type SelfBypass struct {
 	reclaimBackend    string
 	attachmentBackend string
 	fallbackReason    string
-	fallbackAttempts  []SelfBypassFallbackAttempt
+	fallbackAttempts  []FallbackAttempt
 	reclaimAttempts   atomic.Uint64
 	reclaimedSockets  atomic.Uint64
 	reclaimFailures   atomic.Uint64
@@ -126,32 +126,27 @@ func (m SelfBypassMode) String() string {
 }
 
 // SelfBypassDiagnostics describes the independently selected ownership and
-// cleanup paths. Mode is retained as a compatibility summary for callers that
-// still consume the historical composite enum.
+// cleanup paths.
 type SelfBypassDiagnostics struct {
 	Selections        BackendSelections `json:"selections"`
-	Mode              string            `json:"mode"`
 	DecisionBackend   string            `json:"decision_backend"`
 	ProducerBackend   string            `json:"producer_backend"`
 	VisibilityBackend string            `json:"visibility_backend"`
 	CleanupBackend    string            `json:"cleanup_backend"`
 	ReclaimBackend    string            `json:"reclaim_backend"`
 	AttachmentBackend string            `json:"attachment_backend"`
-	FallbackReason    string            `json:"fallback_reason,omitempty"`
 	ReclaimAttempts   uint64            `json:"reclaim_attempts"`
 	ReclaimedSockets  uint64            `json:"reclaimed_sockets"`
 	ReclaimFailures   uint64            `json:"reclaim_failures"`
 	ReclaimLastAt     int64             `json:"reclaim_last_at,omitempty"`
 	StorageWriteFails uint64            `json:"storage_write_failures"`
 	CookieFallbacks   uint64            `json:"cookie_fallbacks"`
-
-	FallbackAttempts []SelfBypassFallbackAttempt `json:"fallback_attempts,omitempty"`
 }
 
-// SelfBypassFallbackAttempt records one rejected candidate in selection order.
+// FallbackAttempt records one rejected candidate in selection order.
 // Detail is deliberately bounded so verifier logs cannot make diagnostics
 // unbounded or expose an implementation-sized error payload.
-type SelfBypassFallbackAttempt = selectionModel.FallbackAttempt
+type FallbackAttempt = selectionModel.FallbackAttempt
 
 const (
 	maxSelfBypassFallbackAttempts = selectionModel.MaxFallbackAttempts
@@ -374,9 +369,6 @@ func (b *SelfBypass) NeedsUserspaceUnregister() bool {
 	return state == 0 || state&selfBypassLifecycleUnregister != 0
 }
 
-// CleanupBackend reports the primary kernel/userspace cleanup path.
-func (b *SelfBypass) CleanupBackend() string { return b.Diagnostics().CleanupBackend }
-
 func (b *SelfBypass) CgroupAttached() bool {
 	if b == nil {
 		return false
@@ -428,7 +420,7 @@ func (b *SelfBypass) fallbackDirectCgroup() error {
 	b.setLifecycleNeeds(true, true)
 	b.fallbackReason = "direct_tgid_program_load_failed"
 	b.recordFallbackAttemptLocked("direct_tgid", "representative_object_load", b.fallbackReason, nil)
-	attempts := append([]SelfBypassFallbackAttempt(nil), b.fallbackAttempts...)
+	attempts := append([]FallbackAttempt(nil), b.fallbackAttempts...)
 	b.access.Unlock()
 	err := b.AttachCgroup(config)
 	b.access.Lock()
@@ -441,17 +433,6 @@ func (b *SelfBypass) fallbackDirectCgroup() error {
 	}
 	b.access.Unlock()
 	return err
-}
-
-// FallbackReason reports why the selected self-bypass mode fell back from a
-// stronger cgroup hook set. It is empty when the socket-create mode is active.
-func (b *SelfBypass) FallbackReason() string {
-	if b == nil {
-		return ""
-	}
-	b.access.RLock()
-	defer b.access.RUnlock()
-	return b.fallbackReason
 }
 
 func (b *SelfBypass) closeHooks() error {

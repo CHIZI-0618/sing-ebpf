@@ -40,20 +40,6 @@ func (b *SelfBypass) CgroupAttached() bool {
 	return b != nil && core.UnwrapSelfBypass(b).CgroupAttached()
 }
 
-func (b *SelfBypass) Mode() SelfBypassMode {
-	if b == nil {
-		return SelfBypassUserspace
-	}
-	return core.UnwrapSelfBypass(b).Mode()
-}
-
-func (b *SelfBypass) CleanupMode() string {
-	if b == nil {
-		return SelfBypassUserspace.CleanupMode()
-	}
-	return core.UnwrapSelfBypass(b).Mode().CleanupMode()
-}
-
 func (b *SelfBypass) NeedsUserspaceRegistration() bool {
 	return b != nil && core.UnwrapSelfBypass(b).NeedsUserspaceRegistration()
 }
@@ -69,20 +55,6 @@ func (b *SelfBypass) Diagnostics() SelfBypassDiagnostics {
 		return core.SelfBypassDiagnostics{}
 	}
 	return core.UnwrapSelfBypass(b).Diagnostics()
-}
-
-func (b *SelfBypass) CleanupBackend() string {
-	if b == nil {
-		return "userspace_unregister"
-	}
-	return core.UnwrapSelfBypass(b).CleanupBackend()
-}
-
-func (b *SelfBypass) FallbackReason() string {
-	if b == nil {
-		return ""
-	}
-	return core.UnwrapSelfBypass(b).FallbackReason()
 }
 
 // RegisterSocket publishes a live socket. Retain the returned registration

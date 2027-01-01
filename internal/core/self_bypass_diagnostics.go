@@ -29,7 +29,7 @@ func (b *SelfBypass) currentAttachmentBackend() string {
 func (b *SelfBypass) Diagnostics() SelfBypassDiagnostics {
 	if b == nil {
 		return SelfBypassDiagnostics{
-			Mode:              SelfBypassUserspace.String(),
+
 			DecisionBackend:   selfBypassDecisionUserspace,
 			ProducerBackend:   selfBypassProducerUserspace,
 			VisibilityBackend: selfBypassVisibilityCookieHash,
@@ -41,15 +41,13 @@ func (b *SelfBypass) Diagnostics() SelfBypassDiagnostics {
 	b.access.RLock()
 	defer b.access.RUnlock()
 	result := SelfBypassDiagnostics{
-		Mode:              SelfBypassMode(b.mode.Load()).String(),
+
 		DecisionBackend:   b.decisionBackend,
 		ProducerBackend:   b.producerBackend,
 		VisibilityBackend: b.visibilityBackend,
 		CleanupBackend:    b.cleanupBackend,
 		ReclaimBackend:    b.reclaimBackend,
 		AttachmentBackend: b.attachmentBackend,
-		FallbackReason:    b.fallbackReason,
-		FallbackAttempts:  append([]SelfBypassFallbackAttempt(nil), b.fallbackAttempts...),
 		ReclaimAttempts:   b.reclaimAttempts.Load(),
 		ReclaimedSockets:  b.reclaimedSockets.Load(),
 		ReclaimFailures:   b.reclaimFailures.Load(),
@@ -90,7 +88,7 @@ func (b *SelfBypass) Diagnostics() SelfBypassDiagnostics {
 		decision.Probed = b.decisionProbe
 	}
 	decision.FallbackReason = b.fallbackReason
-	decision.FallbackAttempts = append([]SelfBypassFallbackAttempt(nil), b.fallbackAttempts...)
+	decision.FallbackAttempts = append([]FallbackAttempt(nil), b.fallbackAttempts...)
 	visibilityRequested := "cookie_hash"
 	if b.storagePreferred || b.storageRequested || b.storageActive {
 		visibilityRequested = "sk_storage"

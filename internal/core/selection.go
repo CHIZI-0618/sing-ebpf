@@ -153,16 +153,21 @@ func (b *SharedPacketRewriteBackend) Selections() BackendSelections {
 
 // SelectionSnapshot reads listener registration, rebuild state and selections
 // under the same owner lock. It does not probe the kernel or inspect maps.
-func (b *TCBackend) SelectionSnapshot() (BackendSelections, string, string, bool) {
+func (b *TCBackend) SelectionSnapshot() TCDiagnostics {
 	if b == nil {
-		return nil, "", "", false
+		return TCDiagnostics{}
 	}
 	b.access.RLock()
 	defer b.access.RUnlock()
 	if b.runtime == nil {
-		return nil, "", "", false
+		return TCDiagnostics{}
 	}
-	return b.selectionsLocked(), b.tcpListenerLookupModeLocked(), b.udpListenerLookupModeLocked(), b.health.rebuildRequired != nil
+	return TCDiagnostics{
+		Selections:            b.selectionsLocked(),
+		ListenerLookupMode:    b.tcpListenerLookupModeLocked(),
+		UDPListenerLookupMode: b.udpListenerLookupModeLocked(),
+		RequiresRebuild:       b.health.rebuildRequired != nil,
+	}
 }
 
 func mapConsumeSelection(mode int32) BackendSelection {

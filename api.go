@@ -41,36 +41,36 @@ type (
 	BackendSelection               = core.BackendSelection
 	BackendSelections              = core.BackendSelections
 	SelfBypassCgroupConfig         = core.SelfBypassCgroupConfig
-	SelfBypassMode                 = core.SelfBypassMode
-	SelfBypassDiagnostics          = core.SelfBypassDiagnostics
-	SelfBypassFallbackAttempt      = core.SelfBypassFallbackAttempt
-	SocketRegistration             = core.SocketRegistration
-	ProcessSocketOwner             = core.ProcessSocketOwner
-	ProcessTrackerStats            = core.ProcessTrackerStats
-	ProcessTracker                 = core.ProcessTracker
-	LocalRouteSet                  = core.LocalRouteSet
-	KernelProbeMode                = core.KernelProbeMode
-	KernelProbeDataPlane           = core.KernelProbeDataPlane
-	KernelProbeStatus              = core.KernelProbeStatus
-	KernelProbeImportance          = core.KernelProbeImportance
-	KernelProbeOptions             = core.KernelProbeOptions
-	KernelProbeFinding             = core.KernelProbeFinding
-	KernelProbeReport              = core.KernelProbeReport
-	RuntimeProgram                 = core.RuntimeProgram
-	RuntimeState                   = core.RuntimeState
-	RuntimeResources               = core.RuntimeResources
-	MapCategory                    = core.MapCategory
-	MapSemantics                   = core.MapSemantics
-	MapOccupancy                   = core.MapOccupancy
-	MapEntryCount                  = core.MapEntryCount
-	MapOccupancyReport             = core.MapOccupancyReport
-	UDPStateDiagnostics            = core.UDPStateDiagnostics
-	CgroupDiagnostics              = core.CgroupDiagnostics
-	UDPReleaseEvent                = core.UDPReleaseEvent
-	UDPRecoverySweepResult         = core.UDPRecoverySweepResult
-	UDPSocketReclaimResult         = core.UDPSocketReclaimResult
-	UDPSocketLivenessWork          = core.UDPSocketLivenessWork
-	UDPDestroyReader               = core.UDPDestroyReader
+
+	SelfBypassDiagnostics  = core.SelfBypassDiagnostics
+	FallbackAttempt        = core.FallbackAttempt
+	SocketRegistration     = core.SocketRegistration
+	ProcessSocketOwner     = core.ProcessSocketOwner
+	ProcessTrackerStats    = core.ProcessTrackerStats
+	ProcessTracker         = core.ProcessTracker
+	LocalRouteSet          = core.LocalRouteSet
+	KernelProbeMode        = core.KernelProbeMode
+	KernelProbeDataPlane   = core.KernelProbeDataPlane
+	KernelProbeStatus      = core.KernelProbeStatus
+	KernelProbeImportance  = core.KernelProbeImportance
+	KernelProbeOptions     = core.KernelProbeOptions
+	KernelProbeFinding     = core.KernelProbeFinding
+	KernelProbeReport      = core.KernelProbeReport
+	RuntimeProgram         = core.RuntimeProgram
+	RuntimeState           = core.RuntimeState
+	RuntimeResources       = core.RuntimeResources
+	MapCategory            = core.MapCategory
+	MapSemantics           = core.MapSemantics
+	MapOccupancy           = core.MapOccupancy
+	MapEntryCount          = core.MapEntryCount
+	MapOccupancyReport     = core.MapOccupancyReport
+	UDPStateDiagnostics    = core.UDPStateDiagnostics
+	CgroupDiagnostics      = core.CgroupDiagnostics
+	UDPReleaseEvent        = core.UDPReleaseEvent
+	UDPRecoverySweepResult = core.UDPRecoverySweepResult
+	UDPSocketReclaimResult = core.UDPSocketReclaimResult
+	UDPSocketLivenessWork  = core.UDPSocketLivenessWork
+	UDPDestroyReader       = core.UDPDestroyReader
 )
 
 const (
@@ -83,8 +83,6 @@ const (
 	CgroupUDPStatTCPPeerFailure           = core.CgroupUDPStatTCPPeerFailure
 	CgroupUDPStatUDPRecoveryFailure       = core.CgroupUDPStatUDPRecoveryFailure
 )
-
-const MaxCgroupBypassMarks = core.MaxCgroupBypassMarks
 
 // MaxBypassMarks is the maximum number of fwmark bypass rules accepted by
 // cgroup and TC local data planes.
@@ -130,13 +128,6 @@ const (
 	TCLinkFramingUnsupported = core.TCLinkFramingUnsupported
 	TCLinkFramingEthernet    = core.TCLinkFramingEthernet
 	TCLinkFramingRawIP       = core.TCLinkFramingRawIP
-
-	SelfBypassUserspace               = core.SelfBypassUserspace
-	SelfBypassCgroupSocket            = core.SelfBypassCgroupSocket
-	SelfBypassCgroupSocketAddrRelease = core.SelfBypassCgroupSocketAddrRelease
-	SelfBypassCgroupSocketAddr        = core.SelfBypassCgroupSocketAddr
-	SelfBypassUserspaceRelease        = core.SelfBypassUserspaceRelease
-	SelfBypassDirectTGID              = core.SelfBypassDirectTGID
 
 	KernelProbeModeAll    = core.KernelProbeModeAll
 	KernelProbeModeLocal  = core.KernelProbeModeLocal
@@ -268,11 +259,6 @@ func (b *SelfBypass) RuntimeResources() RuntimeResources {
 		return RuntimeResources{}
 	}
 	return core.UnwrapSelfBypass(b).RuntimeResources()
-}
-
-// InspectRuntimeResources inspects only the IDs supplied by resource owners.
-func InspectRuntimeResources(owners ...RuntimeResources) RuntimeState {
-	return core.InspectRuntimeResources(owners...)
 }
 
 // InspectRuntimeResourcesContext performs cancellable, bounded inspection of
